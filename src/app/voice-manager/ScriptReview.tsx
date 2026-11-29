@@ -24,6 +24,14 @@ type LineStatus = keyof typeof statusStyles;
 const api = '/api/voice-manager';
 const button = 'rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm font-medium text-blue-700 disabled:opacity-40';
 
+function centerSentence(row: HTMLElement) {
+  const list = row.parentElement;
+  if (!list) return;
+  const bounds = row.getBoundingClientRect();
+  const listTop = list.getBoundingClientRect().top + list.clientTop;
+  list.scrollTop += bounds.top - listTop + (bounds.height - list.clientHeight) / 2;
+}
+
 function takeSettings(take: VoiceTake) {
   return [take.steps === undefined ? 'Steps unknown' : take.steps + ' steps',
     take.seed === undefined ? 'Seed unknown' : 'Seed ' + take.seed, take.duration.toFixed(1) + ' s'].join(' · ');
@@ -111,8 +119,13 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
   function focusLine(index: number) {
     setActiveIndex(index);
     const row = document.getElementById('review-line-' + index);
-    row?.focus({ preventScroll: true });
-    row?.scrollIntoView({ block: 'nearest' });
+    if (!row) return;
+    row.focus({ preventScroll: true });
+    centerSentence(row);
+    // Approval can remove the preceding row from the filter on the next render.
+    requestAnimationFrame(() => {
+      if (document.activeElement === row) centerSentence(row);
+    });
   }
   function switchScript(id: string) {
     resetFilters(); setSelected(id); setActiveIndex(0); setChecked([]); setCompareIndex(null); setReplaceOpen(false); setVersionsOpen(false); setStatus('');
@@ -316,7 +329,8 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
   }
   useEffect(() => {
     if (!busy && shown && scrollTarget.current !== null) {
-      document.getElementById('review-line-' + scrollTarget.current)?.scrollIntoView({ block: 'nearest' });
+      const row = document.getElementById('review-line-' + scrollTarget.current);
+      if (row) centerSentence(row);
       scrollTarget.current = null;
     }
   }, [busy, selected, shown]);
@@ -533,7 +547,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
         updateScript(await post({ action: 'replaceText', id: script.id, revision: script.revision, find, replacement }));
         setReplaceOpen(false); resetFilters(); setStatus('Replacements saved.');
       })}/>}
-      {status && <p role="status" className="text-sm">{status}</p>}
+      <p role="status" className="min-h-5 text-sm">{status}</p>
       {queue.message && <p role="status" className="text-sm text-slate-600">{queue.keys.length ? queue.keys.length + ' queued · ' : ''}{queue.message}</p>}
       {audio.error && <p role="alert">{audio.error}</p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
