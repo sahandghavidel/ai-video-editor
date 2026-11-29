@@ -378,7 +378,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
     const compareSide = compareIndex === i && target && audio.lastAudition?.key === 'compare:' + i + ':' + target.id
       ? pair.indexOf(target.id) : -1;
     const differentAudition = heard && heard.id !== take?.id;
-    return <aside key={script.id + ':' + i} aria-label="Sentence workspace" className="space-y-4 rounded-xl border border-blue-200 bg-white p-4 shadow-sm">
+    return <aside key={script.id + ':' + i} aria-label="Sentence workspace" className="min-h-0 min-w-0 space-y-3 rounded-xl border border-blue-200 bg-white p-3 lg:overflow-y-auto">
       <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">Sentence {i + 1} of {lines.length}</h3>
       <button className={button} disabled={!!lineEdit} onClick={() => playFrom(i)}>{audio.playing === 'script' ? 'Stop script playback' : 'Play from here'}</button></div>
       <div className="min-w-0 flex-1">{lineEdit?.index === i && !lineEdit.insert ? <form className="space-y-2" onSubmit={e => { e.preventDefault(); void save(true); }}>
@@ -433,6 +433,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
           <button type="button" className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-blue-300" onClick={() => audition(row)}>
             {audio.playing === lineKey ? <Pause className="mr-1 inline" size={13}/> : <Play className="mr-1 inline" size={13}/>}
             {audio.playing === lineKey ? 'Pause' : 'Play sentence'} <span className="tabular-nums text-slate-500">{takeDuration(take.duration)}</span></button>
+          <button className={button} onClick={() => startRecording(row, approvalTarget(row) ?? take)}>Replay</button>
           <button className={button} onClick={() => audition(row, true)}>{audio.playing === 'context:' + i + ':' + take.id ? 'Pause context' : 'Play in context'}</button>
           {freshGroup && fresh && fresh.id !== take.id && <button className={button} onClick={() => {
             setSelection(current => ({ ...current, [key]: freshGroup.folder, [freshGroup.folder]: fresh.id }));
@@ -462,20 +463,47 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
           </div>}
         </>}
       </div>{lineEdit?.insert && lineEdit.index === i && insertForm()}</>}</div>
-      {group && take?.hasTranscript && <TranscriptCheck key={take.id} folder={group.folder} id={take.id}
-        seek={start => audio.play('word:' + take.id + ':' + start, track(row), false, start)}/>}
-      <Delivery key={script.revision + ':' + i} direction={script.directions?.[i]} busy={locked || !!lineEdit} save={(note, pause) => run(async () => {
+      {group && take?.hasTranscript && <details><summary className="cursor-pointer text-sm font-medium">Transcript</summary><TranscriptCheck key={take.id} folder={group.folder} id={take.id}
+        seek={start => audio.play('word:' + take.id + ':' + start, track(row), false, start)}/></details>}
+      <details><summary className="cursor-pointer text-sm font-medium">Delivery notes and pause</summary><Delivery key={script.revision + ':' + i} direction={script.directions?.[i]} busy={locked || !!lineEdit} save={(note, pause) => run(async () => {
         updateScript(await post({ action: 'direction', id: script.id, revision: script.revision, index: i, note, pause })); setStatus('Delivery saved.');
-      })}/>
+      })}/></details>
       </aside>;
   }
 
-  return <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
-    <div className="flex flex-wrap items-center gap-3"><h2 className="mr-auto text-xl font-semibold tracking-tight">Script review</h2>
-      {scripts.length > 0 && <select aria-label="Saved script" className="w-full min-w-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm sm:w-72" disabled={locked || !!mode || !!lineEdit} value={selected}
+  return <section className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3 lg:h-full lg:min-h-0 lg:overflow-y-auto">
+    <div className="flex flex-wrap items-center gap-3"><h2 className="text-lg font-semibold tracking-tight">Script review</h2>
+      {scripts.length > 0 && <select aria-label="Saved script" className="w-full min-w-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm sm:w-80" disabled={locked || !!mode || !!lineEdit} value={selected}
         onChange={e => { switchScript(e.target.value); }}>
         {scripts.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}</select>}
+      {script && !mode && <>
+        <span className="text-xs text-slate-600">{counts.Approved}/{lines.length} approved · {runtime.toFixed(1)} s</span>
+        <progress className="h-1.5 w-16 accent-emerald-600" aria-label="Sentence approvals" value={counts.Approved} max={lines.length || 1} />
+        <button className={button} disabled={locked || !!lineEdit} onClick={() => openEditor(true)}>Edit script</button>
+      </>}
       <button className={button} disabled={locked || !!mode || !!lineEdit} onClick={() => openEditor(false)}><Plus className="mr-1 inline" size={15}/>Add script</button>
+      {script && !mode && <div className="ml-auto flex items-center gap-2">
+        <details className="relative"><summary className={button + ' cursor-pointer'}>Shortcuts</summary>
+          <div className="absolute right-0 z-20 mt-1 w-64 space-y-1 rounded-lg border bg-white p-3 text-sm shadow-lg">
+            <p>← / → Previous / next audio</p><p>1 Replay · Space Play / pause</p><p>2 Approve and play next</p><p>Q Trash and play next</p><p>↑ / ↓ Navigate · A Approve</p>
+          </div>
+        </details>
+        <details className="relative"><summary className={button + ' cursor-pointer'}>More</summary>
+          <div className="absolute right-0 z-20 mt-1 grid w-52 gap-1 rounded-lg border bg-white p-2 shadow-lg" onClick={e => {
+            if (e.target instanceof Element && e.target.closest('button')) e.currentTarget.closest('details')?.removeAttribute('open');
+          }}>
+        <button className={button} disabled={locked || !!lineEdit} onClick={() => setVersionsOpen(!versionsOpen)}>Versions</button>
+        <button className={button} disabled={locked || !lines.length} onClick={() => noApproval.length ? setStatus('Approve sentences ' + noApproval.join(', ') + ' before exporting.') : exportWav()}>Export approved WAV</button>
+        <button className={button} disabled={locked || !!lineEdit} onClick={() => setReplaceOpen(!replaceOpen)}>Find and replace</button>
+        {script.canUndo && <button className={button} disabled={locked || !!lineEdit} onClick={() => run(async () => {
+          updateScript(await post({ action: 'undoScript', id: script.id, revision: script.revision })); setReplaceOpen(false); setStatus('Last script change undone.');
+        })}>Undo last change</button>}
+        <button className={button} disabled={locked || !!lineEdit || !checked.length} onClick={() => {
+          batch(lines.filter(r => checked.includes(r.index)), true); setChecked([]);
+        }}>Regenerate selected ({checked.length})</button>
+          </div>
+        </details>
+      </div>}
     </div>
     {!mode && !scripts.length && <p className="text-sm text-slate-600">Add a narration script to generate missing audio and review its sentences in order.</p>}
     {mode && <form className="space-y-4 rounded-xl border border-blue-100 bg-slate-50 p-5" onSubmit={e => { e.preventDefault(); void save(); }}>
@@ -496,48 +524,30 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
     </form>}
     {script && !mode && <>
       <section aria-label="Script overview" className="rounded-xl border border-slate-200 bg-white">
-        <div className="grid items-start gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:p-5">
-        <div className="min-w-0"><h3 className="mb-1 break-words text-xl font-semibold leading-snug text-slate-900">{script.title}</h3>
-          <p className="mb-2 text-sm text-slate-600">{counts.Approved} of {lines.length} sentences approved · {runtime.toFixed(1)} s with selected takes and pauses</p>
-          <progress className="block h-1.5 w-full max-w-xs appearance-none overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-emerald-600 [&::-moz-progress-bar]:bg-emerald-600" aria-label="Sentence approvals" value={counts.Approved} max={lines.length || 1} /></div>
-        <button className={button + ' justify-self-start'} disabled={locked || !!lineEdit} onClick={() => openEditor(true)}><Pencil className="mr-1 inline" size={14}/>Edit script</button>
-        </div>
-        <div className="grid min-w-0 items-end gap-3 rounded-b-xl border-t border-slate-200 bg-slate-50 p-4 sm:grid-cols-2 sm:px-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+        <div className="grid min-w-0 items-end gap-2 rounded-xl bg-slate-50 px-3 py-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
         <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-600">Generation voice
-          <select className="h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-normal text-slate-900" value={script.voiceID} disabled={locked || !!lineEdit || !!queue.keys.length}
+          <select className="h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-normal text-slate-900" value={script.voiceID} disabled={locked || !!lineEdit || !!queue.keys.length}
             onChange={e => changeGenerationSettings(e.target.value, script.speed)}>
             {!presets.some(p => p.id === script.voiceID) && <option value={script.voiceID}>{script.voiceID} (unavailable)</option>}
             {presets.map(p => <option key={p.id} value={p.id}>{p.name}{p.id === defaultVoiceID ? ' (default)' : ''}</option>)}
           </select>
         </label>
         <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-600">Generation speed
-          <select className="h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-normal text-slate-900" value={script.speed ?? ''} disabled={locked || !!lineEdit || !!queue.keys.length}
+          <select className="h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-normal text-slate-900" value={script.speed ?? ''} disabled={locked || !!lineEdit || !!queue.keys.length}
             onChange={e => changeGenerationSettings(script.voiceID, e.target.value ? Number(e.target.value) : undefined)}>
             <option value="">Preset default · {presets.find(p => p.id === script.voiceID)?.speed ?? 1}×</option>
             {Array.from({ length: 31 }, (_, i) => (10 + i) / 20).map(speed => <option key={speed} value={speed}>{speed.toFixed(2)}×</option>)}
           </select>
         </label>
         <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-600">Generation steps
-          <select className="h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-normal text-slate-900" value={steps ?? ''} onChange={e => setSteps(e.target.value ? Number(e.target.value) : undefined)}>
+          <select className="h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-normal text-slate-900" value={steps ?? ''} onChange={e => setSteps(e.target.value ? Number(e.target.value) : undefined)}>
             <option value="">Preset default{presets.find(p => p.id === script.voiceID)?.numStep ? ' · ' + presets.find(p => p.id === script.voiceID)?.numStep : ''}</option>
             {Array.from({ length: 57 }, (_, i) => i + 8).map(n => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
-        <button className="h-10 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40" disabled={locked || !!lineEdit || !missing.length} onClick={() => batch(lines.filter(r => r.state === 'Needs audio'), false)}>Generate missing takes ({missing.length})</button>
+        <button className="h-9 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40" disabled={locked || !!lineEdit || !missing.length} onClick={() => batch(lines.filter(r => r.state === 'Needs audio'), false)}>Generate missing takes ({missing.length})</button>
         </div>
       </section>
-      <div className="flex flex-wrap items-center gap-2">
-        <button className={button} disabled={locked || !!lineEdit} onClick={() => setVersionsOpen(!versionsOpen)}>Versions</button>
-        <button className={button} disabled={locked || !lines.length} onClick={() => noApproval.length ? setStatus('Approve sentences ' + noApproval.join(', ') + ' before exporting.') : exportWav()}>Export approved WAV</button>
-        <button className={button} disabled={locked || !!lineEdit} onClick={() => setReplaceOpen(!replaceOpen)}>Find and replace</button>
-        {script.canUndo && <button className={button} disabled={locked || !!lineEdit} onClick={() => run(async () => {
-          updateScript(await post({ action: 'undoScript', id: script.id, revision: script.revision })); setReplaceOpen(false); setStatus('Last script change undone.');
-        })}>Undo last change</button>}
-        <button className={button} disabled={locked || !!lineEdit || !checked.length} onClick={() => {
-          batch(lines.filter(r => checked.includes(r.index)), true); setChecked([]);
-        }}>Regenerate selected ({checked.length})</button>
-        <span className="ml-auto text-xs text-slate-500">← / → Previous / next audio · 1 Replay · 2 Approve and play next · Q Trash and play next · ↑ / ↓ Navigate · Space Play / pause · A Approve</span>
-      </div>
       {versionsOpen && <ScriptVersions key={script.id} script={script} busy={locked} save={name => run(async () => {
         updateScript(await post({ action: 'namedVersion', id: script.id, revision: script.revision, name })); setStatus('Version saved.');
       })} restore={restoreID => run(async () => {
@@ -547,9 +557,11 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
         updateScript(await post({ action: 'replaceText', id: script.id, revision: script.revision, find, replacement }));
         setReplaceOpen(false); resetFilters(); setStatus('Replacements saved.');
       })}/>}
-      <p role="status" className="min-h-5 text-sm">{status}</p>
+      {status && <p role="status" className="text-sm">{status}</p>}
       {queue.message && <p role="status" className="text-sm text-slate-600">{queue.keys.length ? queue.keys.length + ' queued · ' : ''}{queue.message}</p>}
       {audio.error && <p role="alert">{audio.error}</p>}
+      <div className="grid min-h-0 gap-3 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
+      <div className="flex min-h-0 min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <input disabled={locked || !!lineEdit} aria-label="Search script sentences" placeholder="Search this script…" className="w-full rounded-lg border px-3 py-2 sm:max-w-xs" value={query} onChange={e => setQuery(e.target.value)} />
         <div aria-label="Sentence status" role="group" className="flex flex-wrap gap-2">
@@ -559,8 +571,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
               {label} · {label === 'All' ? lines.length : counts[label]}</button>)}
         </div>
       </div>
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
-      <ol aria-label="Script sentences" className="max-h-[62vh] divide-y overflow-auto rounded-xl border border-slate-200">{visible.map(r =>
+      <ol aria-label="Script sentences" className="max-h-[62vh] min-h-0 divide-y overflow-auto lg:max-h-none lg:flex-1 rounded-xl border border-slate-200">{visible.map(r =>
         <li id={'review-line-' + r.index} key={r.index} tabIndex={0} aria-current={focused?.index === r.index ? 'step' : undefined}
           className={'flex items-start gap-3 border-l-2 p-3 ' + (focused?.index === r.index ? 'border-l-blue-600 bg-blue-50' : 'border-l-transparent')}
           onFocus={() => { if (!lineEdit) setActiveIndex(r.index); }}>
@@ -571,7 +582,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
             <span className="my-1 block">{r.line}</span><span className={'rounded-full px-2 py-0.5 text-xs ' + statusStyles[r.state]}>{r.state}</span>
             {r.take && r.group?.voiceID !== script.voiceID &&
               <span className="mt-1 block text-xs text-slate-600">Recorded with {r.group?.voice}</span>}
-          </button></li>)}</ol>
+          </button></li>)}</ol></div>
       {focused && sentenceWorkspace(focused)}</div>
       {!lines.length && (lineEdit?.insert ? insertForm() : <button className={button} disabled={locked} onClick={() => setLineEdit({ index: -1, value: '', insert: true })}>Add first sentence</button>)}
       {!!lines.length && !visible.length && <div className="text-sm text-slate-600">No sentences match these filters. <button className={button} onClick={resetFilters}>Clear filters</button></div>}
