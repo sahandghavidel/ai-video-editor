@@ -1,3 +1,4 @@
+import { sentenceMatches } from './voice-sentence-match';
 import { compareWords, type TimedWord } from './voice-transcript';
 import { spokenSentence } from './voice-script-ranges';
 export { spokenSentence } from './voice-script-ranges';
@@ -12,8 +13,8 @@ const library = join(homedir(), 'Library/Application Support/local.clipboardread
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const folderName = /^[\p{L}\p{N}\p{M}-]+--[a-f0-9]{64}$/u;
 const sha = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
-export type VoiceTake = { hasTranscript?: boolean; id: string; status: 'Current approval' | 'Previously approved' | 'Unapproved'; duration: number; date: number; size: number };
-export type VoiceGroup = { folder: string; narration: string; voice: string; voiceID: string; takes: VoiceTake[]; issue: boolean };
+export type VoiceTake = { steps?: number; seed?: number; hasTranscript?: boolean; id: string; status: 'Current approval' | 'Previously approved' | 'Unapproved'; duration: number; date: number; size: number };
+export type VoiceGroup = { reviewOnly?: boolean; folder: string; narration: string; voice: string; voiceID: string; takes: VoiceTake[]; issue: boolean };
 
 async function directory(path: string) {
   if (await realpath(path) !== path || !(await lstat(path)).isDirectory()) throw Error('Unexpected library directory.');
@@ -38,6 +39,16 @@ export async function voiceAudio(folder: string, id: string, root = library) {
   return readFile(path);
 }
 
+function recordedSettings(response: unknown): Pick<VoiceTake, 'steps' | 'seed'> {
+  try {
+    const params = (typeof response === 'string' ? JSON.parse(response) : response)?.generationParams;
+    return {
+      steps: Number.isSafeInteger(params?.numStep) && params.numStep > 0 ? params.numStep : undefined,
+      seed: Number.isSafeInteger(params?.seed) ? params.seed : undefined,
+    };
+  } catch { return {}; } // Older recordings can have no generation response.
+}
+
 async function scan(folder: string, root = library): Promise<VoiceGroup | null> {
   const group: VoiceGroup = { folder, narration: folder.split('--')[0], voice: '', voiceID: '', takes: [], issue: false };
   try {
@@ -58,10 +69,11 @@ async function scan(folder: string, root = library): Promise<VoiceGroup | null> 
         const meta = await json(join(dir, 'metadata.json'));
         if (meta.id.toLowerCase() !== id.toLowerCase() || meta.voice.id !== state.voiceID ||
             meta.spokenText !== state.narration || !(meta.duration > 0) || !Number.isFinite(meta.createdAt)) throw Error();
-        if (meta.voice.language !== 'en' || meta.voice.provider !== 'omnivoice-lora') {
+        if (meta.voice.language !== 'en') {
           otherPreset = true;
           continue;
         }
+        if (meta.voice.provider !== 'omnivoice-lora') group.reviewOnly = true;
         group.voice = meta.voice.name;
         const files = await readdir(dir);
         let size = 0;
@@ -82,7 +94,7 @@ async function scan(folder: string, root = library): Promise<VoiceGroup | null> 
             if (marker.takeID.toLowerCase() !== id.toLowerCase() || marker.audioSHA256 !== sha(audio)) throw Error();
           }
         }
-        group.takes.push({ id, hasTranscript: files.includes('transcription.json'), status: active ? 'Current approval' : marked ? 'Previously approved' : 'Unapproved',
+        group.takes.push({ id, ...recordedSettings(meta.generationResponse), hasTranscript: files.includes('transcription.json'), status: active ? 'Current approval' : marked ? 'Previously approved' : 'Unapproved',
           duration: meta.duration, date: (meta.createdAt + 978307200) * 1000, size });
       } catch { group.issue = true; }
     }
@@ -93,9 +105,9 @@ async function scan(folder: string, root = library): Promise<VoiceGroup | null> 
   return group;
 }
 
-export async function listVoices() {
+export async function listVoices(folderPrefix = '') {
   const dirs = await readdir(await directory(library), { withFileTypes: true });
-  const names = dirs.filter(d => d.isDirectory() && !d.name.startsWith('.')).map(d => d.name);
+  const names = dirs.filter(d => d.isDirectory() && !d.name.startsWith('.') && d.name.startsWith(folderPrefix)).map(d => d.name);
   const groups: VoiceGroup[] = [];
   for (let i = 0; i < names.length; i += 12) {
     for (const group of await Promise.all(names.slice(i, i + 12).map(folder => scan(folder)))) if (group) groups.push(group);
@@ -105,7 +117,7 @@ export async function listVoices() {
 
 async function matchesUnapprovedPreview(root: string, folder: string, ids: Set<string>) {
   const group = await scan(folder, root);
-  if (!group || group.issue || group.takes.length !== ids.size ||
+  if (!group || group.reviewOnly || group.issue || group.takes.length !== ids.size ||
       !group.takes.every(t => t.status === 'Unapproved' && ids.has(t.id))) return false;
   const dir = join(root, folder);
   const entries = await readdir(dir);
@@ -150,7 +162,7 @@ export async function trashTakes(folder: string, ids: string[]) {
   for (const id of new Set(ids)) {
     if (!uuid.test(id)) throw Error('Invalid take.');
     const group = await scan(folder);
-    if (!group || group.issue || !group.takes.some(t => t.status === 'Current approval') ||
+    if (!group || group.reviewOnly || group.issue || !group.takes.some(t => t.status === 'Current approval') ||
         !group.takes.some(t => t.id === id && t.status === 'Unapproved')) continue;
     // Claim this version before the final approval check. Pilot writes its approval marker
     // inside the version directory before switching the group pointer.
@@ -230,12 +242,11 @@ function sentenceFolder(narration: string, voiceID: string) {
 }
 
 export async function existingSentence(text: string, voiceID: string) {
-  const folder = sentenceFolder(spokenSentence(text), voiceID);
-  try { await lstat(join(library, folder)); }
-  catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; }
-  const group = await scan(folder);
-  if (!group || group.issue) throw Error('This narration folder needs review.');
-  return group.takes.length ? group : null;
+  const narration = spokenSentence(text);
+  const prefix = sentenceFolder(narration, voiceID).slice(0, -64);
+  const group = sentenceMatches(await listVoices(prefix), voiceID).get(narration);
+  if (group?.issue) throw Error('This narration folder needs review.');
+  return group ?? null;
 }
 
 export async function saveVoiceTake(input: string, voice: VoicePreset, id: string, audio: Buffer, response: unknown) {

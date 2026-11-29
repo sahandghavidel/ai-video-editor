@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export type Direction = { note: string; pause: number };
-export type Snapshot = { title: string; text: string; voiceID: string; sentences: string[]; directions?: Direction[] };
+export type Snapshot = { speed?: number; title: string; text: string; voiceID: string; sentences: string[]; directions?: Direction[] };
 export type NamedVersion = { id: string; name: string; date: number; snapshot: Snapshot };
 export type VoiceScript = Snapshot & { id: string; versions?: NamedVersion[]; createdAt: number; revision?: string; canUndo?: boolean };
 const scriptsDir = join(homedir(), 'Library/Application Support/ultimate-video-editr/voice-scripts');
@@ -15,7 +15,7 @@ const blank = (): Direction => ({ note: '', pause: 0 });
 
 function snapshot(script: VoiceScript): Snapshot {
   const { title, text, voiceID, sentences, directions } = script;
-  return { title, text, voiceID, sentences, directions };
+  return { title, text, voiceID, sentences, directions, speed: script.speed };
 }
 
 // Preserve occurrence order for duplicate wording when a full-script edit re-splits the text.
@@ -66,7 +66,7 @@ export async function undoScript(id: string, revision?: string) {
   const current = await readRevision(id, revision);
   if (!current.previous) throw Error('There is no change to undo.');
   const { title, text, voiceID, sentences } = current.previous;
-  return saveVoiceScript(title, text, voiceID, sentences, { id, revision, undo: true, directions: current.previous.directions || [] });
+  return saveVoiceScript(title, text, voiceID, sentences, { id, revision, undo: true, speed: current.previous.speed ?? null, directions: current.previous.directions || [] });
 }
 
 export async function replaceInScript(id: string, revision: string, find: string, replacement: string) {
@@ -85,7 +85,7 @@ export async function replaceInScript(id: string, revision: string, find: string
   return saveVoiceScript(script.title, text, script.voiceID, sentences, { id, revision, directions: script.directions });
 }
 
-export async function saveVoiceScript(title: string, text: string, voiceID: string, sentences: string[], edit?: { id: string; revision?: string; undo?: boolean; directions?: Direction[]; versions?: NamedVersion[]; keepUndo?: boolean }) {
+export async function saveVoiceScript(title: string, text: string, voiceID: string, sentences: string[], edit?: { id: string; revision?: string; speed?: number | null; undo?: boolean; directions?: Direction[]; versions?: NamedVersion[]; keepUndo?: boolean }) {
   if (edit && (typeof edit.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(edit.id))) throw Error('Invalid script ID.');
   const script: StoredScript = { revision: randomUUID(), id: edit?.id || randomUUID(), title: title.trim() || (sentences[0] || 'Untitled script').slice(0, 80), text, voiceID, sentences, createdAt: Date.now() };
   await mkdir(scriptsDir, { recursive: true });
@@ -94,6 +94,7 @@ export async function saveVoiceScript(title: string, text: string, voiceID: stri
   try {
     if (edit) {
       const previous = await readRevision(edit.id, edit.revision);
+      script.speed = edit.speed === undefined ? previous.speed : edit.speed ?? undefined;
       script.versions = edit.versions ?? previous.versions;
       script.directions = edit.directions ?? alignDirections(previous, sentences);
       if (!edit.undo) script.previous = edit.keepUndo ? previous.previous : snapshot(previous);
@@ -205,7 +206,7 @@ export async function namedVersion(id: string, revision: string, name: string, r
   if (restoreID) {
     const saved = versions.find(v => v.id === restoreID)?.snapshot;
     if (!saved) throw Error('Version unavailable.');
-    return saveVoiceScript(saved.title, saved.text, saved.voiceID, saved.sentences, { id, revision, directions: saved.directions || [] });
+    return saveVoiceScript(saved.title, saved.text, saved.voiceID, saved.sentences, { id, revision, speed: saved.speed ?? null, directions: saved.directions || [] });
   }
   if (typeof name !== 'string' || !name.trim()) throw Error('Enter a version name.');
   const version = { id: randomUUID(), name: name.trim(), date: Date.now(), snapshot: snapshot(script) };

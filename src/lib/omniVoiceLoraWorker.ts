@@ -19,7 +19,7 @@ type Worker = {
   resolveReady: () => void;
   rejectReady: (error: Error) => void;
   closed: Promise<void>;
-  pending?: { id: string; resolve: (result: Metrics) => void; reject: (error: Error) => void };
+  pending?: { id: string; steps: number; resolve: (result: Metrics) => void; reject: (error: Error) => void };
   buffer: string;
   stderr: string;
   idleTimer?: ReturnType<typeof setTimeout>;
@@ -117,7 +117,7 @@ function start(root: string, device: string, key: string, version: OmniVoiceLora
           fail(new Error('LoRA worker loaded an unexpected adapter/language'));
           continue;
         }
-        console.info(`[OmniVoice LoRA] worker=ready pid=${child.pid} adapterVersion=${version} language=${language} generationLimit=${limit}`);
+        console.info(`[OmniVoice LoRA] worker=ready pid=${child.pid} adapterVersion=${version} language=${language} workerJobLimit=${limit}`);
         worker.resolveReady();
       } else if (message.event === 'english_chunks') {
         if (message.id !== worker.pending?.id) continue;
@@ -131,7 +131,7 @@ function start(root: string, device: string, key: string, version: OmniVoiceLora
         const pending = worker.pending!;
         worker.pending = undefined;
         if (message.ok) {
-          console.info(`[OmniVoice LoRA] pid=${child.pid} generation=${message.generation_count}/${limit} cache=${message.cache_hit ? 'HIT' : 'MISS'}`);
+          console.info(`[OmniVoice LoRA] job=${pending.id} completed steps=${pending.steps} pid=${child.pid} workerJobs=${message.generation_count}/${limit} promptCache=${message.cache_hit ? 'HIT' : 'MISS'}`);
           const { id: _id, ok: _ok, ...metrics } = message;
           void _id; void _ok;
           pending.resolve(metrics);
@@ -173,7 +173,8 @@ async function execute(root: string, device: string, job: Job, version: OmniVoic
       if (current.dead) throw new Error('LoRA worker unavailable');
       return new Promise<Metrics>((resolve, reject) => {
         const id = randomUUID();
-        current.pending = { id, resolve, reject };
+        current.pending = { id, steps: job.num_step, resolve, reject };
+        console.info(`[OmniVoice LoRA] job=${id} starting steps=${job.num_step}`);
         current.child.stdin.write(JSON.stringify({ ...job, language: binding.language, id }) + '\n', (error) => {
           if (error) reject(error);
         });

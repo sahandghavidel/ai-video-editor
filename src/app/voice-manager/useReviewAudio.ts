@@ -11,6 +11,7 @@ export function useReviewAudio() {
   const version = useRef(0);
   const current = useRef('');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [lastAudition, setLastAudition] = useState<{ folder: string; id: string; key: string } | null>(null);
   const [heard, setHeard] = useState('');
   const [playing, setPlaying] = useState('');
   const [error, setError] = useState('');
@@ -19,6 +20,7 @@ export function useReviewAudio() {
     clearTimeout(timer.current);
     timer.current = undefined;
     current.current = '';
+    setLastAudition(null);
     setHeard('');
     player.current?.pause();
     setPlaying('');
@@ -60,14 +62,24 @@ export function useReviewAudio() {
       if (version.current !== token) return;
       const { folder, take } = tracks[index];
       tracks[index].onStart?.();
-      setHeard(take.id);
+      setHeard('');
+      setLastAudition(null);
+      audio.onplaying = () => {
+        if (version.current !== token) return;
+        setHeard(take.id);
+        setLastAudition({ folder, id: take.id, key });
+      };
       audio.onended = () => {
         if (version.current !== token) return;
         const next = () => {
           timer.current = undefined;
           if (version.current !== token) return;
           if (index + 1 < tracks.length) start(index + 1);
-          else { stop(); onFinish?.(); }
+          else {
+            current.current = '';
+            setPlaying('');
+            onFinish?.();
+          }
         };
         setHeard('');
         if (tracks[index].pauseAfter) timer.current = setTimeout(next, tracks[index].pauseAfter! * 1000);
@@ -84,5 +96,5 @@ export function useReviewAudio() {
     }
     start(0);
   }
-  return { play, stop, playing, heard, error };
+  return { play, stop, playing, heard, lastAudition, error };
 }

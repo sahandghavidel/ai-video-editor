@@ -5,18 +5,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
-import { existingSentence, voiceAudio } from './voice-manager';
+import { listVoices, voiceAudio } from './voice-manager';
 import { readRevision } from './voice-scripts';
+
+import { sentenceMatches } from './voice-sentence-match';
 
 const exec = promisify(execFile);
 export async function exportApprovedWav(id: string, revision: string) {
   const script = await readRevision(id, revision);
   if (!script.sentences.length) throw Error('Add a sentence before exporting.');
+  const matches = sentenceMatches(await listVoices(), script.voiceID);
   const recordings = new Map<string, { folder: string; take: string } | null>();
   const missing: number[] = [];
   for (const [index, line] of script.sentences.entries()) {
     if (!recordings.has(line)) {
-      const group = await existingSentence(line, script.voiceID);
+      const group = matches.get(line);
+      if (group?.issue) throw Error('This narration folder needs review.');
       const take = group?.takes.find(t => t.status === 'Current approval');
       recordings.set(line, group && take ? { folder: group.folder, take: take.id } : null);
     }

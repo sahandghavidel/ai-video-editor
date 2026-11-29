@@ -2,7 +2,7 @@
 
 import { ArrowDown, ArrowUp, Pencil, Plus, FileText, Trash2, Combine, Play, Pause } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { VoiceGroup } from '@/lib/voice-manager';
+import type { VoiceGroup, VoiceTake } from '@/lib/voice-manager';
 import { takeDuration } from './TakePreview';
 import ScriptVersions from './ScriptVersions';
 import { Delivery, TranscriptCheck } from './SentenceDetails';
@@ -10,6 +10,7 @@ import type { ReviewTrack } from './useReviewAudio';
 import FindReplace from './FindReplace';
 import { useReviewAudio } from './useReviewAudio';
 import { useTakeQueue, jobKey } from './useTakeQueue';
+import { sentenceMatches, reviewTake } from '@/lib/voice-sentence-match';
 import { sourceRanges } from '@/lib/voice-script-ranges';
 import type { VoiceScript } from '@/lib/voice-scripts';
 
@@ -23,6 +24,11 @@ type LineStatus = keyof typeof statusStyles;
 const api = '/api/voice-manager';
 const button = 'rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm font-medium text-blue-700 disabled:opacity-40';
 
+function takeSettings(take: VoiceTake) {
+  return [take.steps === undefined ? 'Steps unknown' : take.steps + ' steps',
+    take.seed === undefined ? 'Seed unknown' : 'Seed ' + take.seed, take.duration.toFixed(1) + ' s'].join(' · ');
+}
+
 async function post(data: Record<string, unknown>) {
   const res = await fetch(api, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
   const result = await res.json();
@@ -32,20 +38,22 @@ async function post(data: Record<string, unknown>) {
 
 type Props = {
   groups: VoiceGroup[];
-  presets: { id: string; name: string }[];
+  defaultVoiceID: string;
+  presets: { id: string; name: string; numStep?: number; speed?: number }[];
   busy: boolean;
   shown: boolean;
   setBusy: (busy: boolean) => void;
   onGroup: (group: VoiceGroup) => void;
 };
 
-export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, shown }: Props) {
+export default function ScriptReview({ groups, presets, defaultVoiceID, busy, setBusy, onGroup, shown }: Props) {
   const [scripts, setScripts] = useState<VoiceScript[]>([]);
   const [selected, setSelected] = useState('');
   const [mode, setMode] = useState<'new' | 'edit' | null>(null);
   const [lineEdit, setLineEdit] = useState<{ index: number; value: string; insert?: boolean } | null>(null);
   const [title, setTitle] = useState('');
   const [text, setText] = useState('');
+  const [steps, setSteps] = useState<number>();
   const [preset, setPreset] = useState('');
   const [status, setStatus] = useState('');
   const [filter, setFilter] = useState<LineStatus | 'All'>('All');
@@ -65,7 +73,7 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
   const scrollTarget = useRef<number | null>(null);
   const [working, setWorking] = useState(false);
   const locked = busy || working;
-  const voiceID = preset || presets[0]?.id;
+  const voiceID = preset;
   const script = scripts.find(s => s.id === selected);
   const ranges = useMemo(() => sourceRanges(script), [script]);
   useEffect(() => {
@@ -108,19 +116,23 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
   function switchScript(id: string) {
     resetFilters(); setSelected(id); setActiveIndex(0); setChecked([]); setCompareIndex(null); setReplaceOpen(false); setVersionsOpen(false); setStatus('');
   }
-  const byText = new Map(groups.filter(g => g.voiceID === script?.voiceID).map(g => [g.narration, g]));
+  const byText = useMemo(() => sentenceMatches(groups, script?.voiceID), [groups, script?.voiceID]);
+  const byFolder = useMemo(() => new Map(groups.map(g => [g.folder, g])), [groups]);
   const lines = (script?.sentences || []).map((line, index) => {
-    const group = byText.get(line);
-    const take = group?.takes.find(t => t.status === 'Current approval') || group?.takes.find(t => t.status === 'Previously approved') || group?.takes[0];
-    const state: LineStatus = group?.issue ? 'Needs review' : !take ? 'Needs audio' : take.status === 'Unapproved' ? 'Awaiting approval' : 'Approved';
+    const best = byText.get(line);
+    const selectedGroup = byFolder.get(selection[jobKey(script!.voiceID, line)]);
+    const group = selectedGroup?.narration === line && !selectedGroup.issue ? selectedGroup : best;
+    const take = reviewTake(group);
+    const bestTake = reviewTake(best);
+    const state: LineStatus = best?.issue ? 'Needs review' : !bestTake ? 'Needs audio' : bestTake.status === 'Unapproved' ? 'Awaiting approval' : 'Approved';
     const candidate = group?.takes.find(t => t.id === selection[group.folder]) || take;
-    return { line, index, group, take: candidate, state };
+    return { line, index, group, best, take: candidate, state };
   });
   const counts = { 'Needs audio': 0, 'Awaiting approval': 0, Approved: 0, 'Needs review': 0 };
   for (const row of lines) counts[row.state]++;
   const visible = lines.filter(row => (filter === 'All' || row.state === filter) && row.line.toLowerCase().includes(query.trim().toLowerCase()));
   const focused = visible.find(r => r.index === activeIndex) || visible[0];
-  const noApproval = lines.filter(r => r.group?.issue || !r.group?.takes.some(t => t.status === 'Current approval')).map(r => r.index + 1);
+  const noApproval = lines.filter(r => r.best?.issue || !r.best?.takes.some(t => t.status === 'Current approval')).map(r => r.index + 1);
   const runtime = lines.reduce((sum, r) => sum + (r.take?.duration || 0) + (r.index < lines.length - 1 ? script?.directions?.[r.index]?.pause || 0 : 0), 0);
   const missing = [...new Set(lines.filter(row => row.state === 'Needs audio').map(row => row.line))];
 
@@ -133,7 +145,7 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
     audio.stop(); setStatus(''); setLineEdit(null);
     setTitle(edit && script ? script.title : '');
     setText(edit && script ? script.text : '');
-    setPreset(edit && script ? script.voiceID : presets[0]?.id || '');
+    setPreset(edit && script ? script.voiceID : defaultVoiceID);
     setMode(edit ? 'edit' : 'new');
   }
   function updateScript(item: VoiceScript) {
@@ -149,6 +161,13 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
       if (mode === 'edit') updateScript(item);
       else { setScripts(all => [item, ...all]); switchScript(item.id); }
       resetFilters(); setMode(null); setStatus('Script saved.');
+    });
+  }
+  function changeGenerationSettings(voiceID: string, speed?: number) {
+    if (!script) return;
+    return run(async () => {
+      const saved: VoiceScript = await post({ action: 'generationSettings', id: script.id, revision: script.revision, voiceID, speedOverride: speed });
+      setScripts(all => all.map(s => s.id === saved.id ? saved : s));
     });
   }
   function changeRow(operation: 'insert' | 'up' | 'down' | 'remove' | 'split' | 'merge' | 'edit', index: number, value = '', cursor?: number) {
@@ -183,12 +202,21 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
     const tracks = context ? lines.slice(Math.max(0, row.index - 1), row.index + 2).flatMap(r => track(r)) : track(row);
     if (tracks.length) audio.play((context ? 'context:' : 'line:') + row.index + ':' + row.take?.id, tracks);
   }
+  function approvalTarget(row: Row) {
+    if (audio.playing && (!audio.heard || !row.group?.takes.some(t => t.id === audio.heard))) return undefined;
+    if (audio.lastAudition?.folder === row.group?.folder && audio.lastAudition) {
+      return row.group?.takes.find(t => t.id === audio.lastAudition?.id);
+    }
+    return row.take;
+  }
   function approve(row: Row, advance: boolean) {
-    if (locked || !row.group || row.group.issue || !row.take || row.take.status === 'Current approval') return;
-    const { group, take } = row;
+    const take = approvalTarget(row);
+    if (locked || !row.group || row.group.issue || !take || take.status === 'Current approval') return;
+    const { group } = row;
     return run(async () => {
       const result = await post({ action: 'approve', folder: group.folder, id: take.id });
       onGroup(result.group);
+      setSelection(current => ({ ...current, [group.folder]: take.id }));
       setStatus('Approval saved.');
       if (advance) {
         const next = [...visible.filter(r => r.index > row.index), ...visible.filter(r => r.index < row.index)]
@@ -222,13 +250,13 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
     return run(async () => {
       const updated: VoiceScript = await post({ action: 'changeRow', id: script.id, revision: script.revision, operation: 'edit', index, value: lineEdit.value });
       updateScript(updated); resetFilters(); setStatus('Wording saved. Preparing audio…');
-      const result = await post({ action: 'hearSentence', text: updated.sentences[index], voiceID: updated.voiceID });
+      const result = await post({ action: 'hearSentence', text: updated.sentences[index], voiceID: updated.voiceID, numStepOverride: steps, speedOverride: updated.speed });
       onGroup(result.group);
       const take = (result.group as VoiceGroup).takes.find(t => t.id === result.id);
       if (!take) throw Error('Saved recording unavailable.');
       setSelection(old => ({ ...old, [result.group.folder]: take.id }));
       audio.play('line:' + index + ':' + take.id, [{ folder: result.group.folder, take }]);
-      setStatus(result.reused ? 'Playing the approved recording.' : 'Playing the newly generated take.');
+      setStatus(result.reused ? 'Playing the saved recording.' : 'Playing the newly generated take.');
     });
   }
   function exportWav() {
@@ -244,7 +272,7 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
   }
   function batch(rows: Row[], regenerate: boolean) {
     if (!script) return;
-    void queue.enqueue(rows.filter(r => !r.group?.issue).map(r => ({ text: r.line, voiceID: script.voiceID, regenerate })));
+    void queue.enqueue(rows.filter(r => !r.group?.issue).map(r => ({ text: r.line, voiceID: script.voiceID, regenerate, numStepOverride: steps, speedOverride: script.speed })));
   }
   useEffect(() => {
     if (!busy && shown && scrollTarget.current !== null) {
@@ -275,11 +303,16 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
     if (!script) return null;
     const { line, index: i, group, take } = row;
     const key = jobKey(script.voiceID, line);
-    const fresh = group?.takes.find(t => t.id === queue.fresh[key]);
+    const alternatives = groups.filter(g => g.narration === line && !g.issue && g.takes.length);
+    const freshGroup = alternatives.find(g => g.takes.some(t => t.id === queue.fresh[key]));
+    const fresh = freshGroup?.takes.find(t => t.id === queue.fresh[key]);
     const lineKey = 'line:' + i + ':' + take?.id;
     const approved = group?.takes.find(t => t.status === 'Current approval');
     const number = (id?: string) => group && id ? group.takes.length - group.takes.findIndex(t => t.id === id) : 0;
     const heard = group?.takes.find(t => t.id === audio.heard && audio.playing);
+    const target = approvalTarget(row);
+    const compareSide = compareIndex === i && target && audio.lastAudition?.key === 'compare:' + i + ':' + target.id
+      ? pair.indexOf(target.id) : -1;
     const differentAudition = heard && heard.id !== take?.id;
     return <aside key={script.id + ':' + i} aria-label="Sentence workspace" className="space-y-4 rounded-xl border border-blue-200 bg-white p-4 shadow-sm">
       <div className="flex items-center justify-between gap-2"><h3 className="font-semibold">Sentence {i + 1} of {lines.length}</h3>
@@ -309,6 +342,7 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
         </div></div>
       <div className="flex flex-wrap items-center gap-3 text-sm text-gray-600">
         {take && <div className="w-full rounded-lg bg-slate-50 p-2 text-sm"><strong>{heard ? 'Playing' : 'Selected'} take {number((heard || take).id)}</strong> · {(heard || take).status}
+          <span className="ml-2">{takeSettings(heard || take)}</span>
           {differentAudition && <span className="ml-2">Selected take {number(take.id)} · {take.status}</span>}
           <span className="ml-2 text-slate-600">{approved ? 'Approved take ' + number(approved.id) : 'No current approval'}</span>
           {approved && take.id !== approved.id && <span className="block text-xs text-slate-500">Runtime change from approved take: {(take.duration - approved.duration).toFixed(2)} s</span>}</div>}
@@ -317,6 +351,11 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
           {queue.keys.includes(key) ? 'Queued…' : take ? 'Regenerate sentence' : 'Generate sentence'}
         </button>
         {group && take && <>
+          {alternatives.length > 1 && <select aria-label="Recorded voice" value={group.folder} className="max-w-full rounded-lg border bg-white p-2" onChange={e => {
+            const folder = e.target.value;
+            audio.stop(); setCompareIndex(null);
+            setSelection(current => ({ ...current, [key]: folder }));
+          }}>{alternatives.map(g => <option key={g.folder} value={g.folder}>{g.voice}</option>)}</select>}
           {group.takes.length > 1 && <select aria-label={'Recording for sentence ' + (i + 1)} value={take.id}
             className="max-w-full rounded-lg border bg-white px-2 py-1.5 text-sm" onChange={e => {
               audio.stop();
@@ -324,34 +363,37 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
               setSelection(current => ({ ...current, [group.folder]: id }));
             }}>
             {group.takes.map((version, n) => <option key={version.id} value={version.id}>
-              Take {group.takes.length - n} · {version.status}
+              Take {group.takes.length - n} · {takeSettings(version)} · {version.status}
             </option>)}
           </select>}
           <button type="button" className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-blue-300" onClick={() => audition(row)}>
             {audio.playing === lineKey ? <Pause className="mr-1 inline" size={13}/> : <Play className="mr-1 inline" size={13}/>}
             {audio.playing === lineKey ? 'Pause' : 'Play sentence'} <span className="tabular-nums text-slate-500">{takeDuration(take.duration)}</span></button>
           <button className={button} onClick={() => audition(row, true)}>{audio.playing === 'context:' + i + ':' + take.id ? 'Pause context' : 'Play in context'}</button>
-          {fresh && fresh.id !== take.id && <button className={button} onClick={() => {
-            setSelection(current => ({ ...current, [group.folder]: fresh.id }));
-            audio.play('line:' + i + ':' + fresh.id, [{ folder: group.folder, take: fresh }]);
+          {freshGroup && fresh && fresh.id !== take.id && <button className={button} onClick={() => {
+            setSelection(current => ({ ...current, [key]: freshGroup.folder, [freshGroup.folder]: fresh.id }));
+            audio.play('line:' + i + ':' + fresh.id, [{ folder: freshGroup.folder, take: fresh }]);
           }}>Play new take</button>}
           {group.takes.length > 1 && <button className={button} onClick={() => {
             audio.stop(); setCompareIndex(compareIndex === i ? null : i);
             setPair([take.id, group.takes.find(t => t.id !== take.id)!.id]);
           }}>Compare takes</button>}
-          {take.status !== 'Current approval' && <>
-            <button className={button} disabled={locked || group.issue} onClick={() => approve(row, false)}>{differentAudition ? 'Approve selected take ' + number(take.id) : 'Approve take'}</button>
-            <button className="rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40" disabled={locked || group.issue} onClick={() => approve(row, true)}>Approve and play next</button>
+          {target && target.status !== 'Current approval' && <>
+            {compareSide < 0 && <button className={button} disabled={locked || group.issue} onClick={() => approve(row, false)}>Approve take {number(target.id)}</button>}
+            <button className="rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40" disabled={locked || group.issue} onClick={() => approve(row, true)}>Approve take {number(target.id)} and play next</button>
           </>}
-          {compareIndex === i && group.takes.length > 1 && <div className="flex w-full flex-wrap gap-3 rounded-lg bg-slate-100 p-3">
+          {compareIndex === i && group.takes.length > 1 && <div className="grid w-full gap-3 rounded-lg bg-slate-100 p-3 sm:grid-cols-2">
             {pair.map((id, side) => {
               const version = group.takes.find(t => t.id === id);
               const label = side ? 'B' : 'A';
-              return <div key={label} className="flex gap-1"><select aria-label={'Take ' + label} className="rounded border p-1" value={id}
-                onChange={e => { const value = e.target.value; setPair(old => side ? [old[0], value] : [value, old[1]]); }}>
+              return <div key={label} className="min-w-0 space-y-2"><strong>Take {label}</strong><select aria-label={'Take ' + label} className="w-full rounded border p-1" value={id}
+                onChange={e => { const value = e.target.value; audio.stop(); setPair(old => side ? [old[0], value] : [value, old[1]]); }}>
                 {group.takes.map((t, n) => <option key={t.id} disabled={pair[1 - side] === t.id} value={t.id}>Take {group.takes.length - n} · {t.status}</option>)}</select>
+                {version && <div className="text-xs text-slate-600">{takeSettings(version)}</div>}
                 <button className={button} disabled={!version} onClick={() => version && audio.play('compare:' + i + ':' + id, [{ folder: group.folder, take: version }], true)}>
-                  {audio.playing === 'compare:' + i + ':' + id ? 'Pause' : 'Play'} {label}</button></div>;
+                  {audio.playing === 'compare:' + i + ':' + id ? 'Pause' : 'Play'} {label}</button>
+              {compareSide === side && target?.status !== 'Current approval' && <button className={button} disabled={locked || group.issue}
+                onClick={() => approve(row, false)}>Approve take {label}</button>}</div>;
             })}
           </div>}
         </>}
@@ -381,19 +423,45 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
         <div className="space-y-4"><label className="block text-sm font-medium" htmlFor="script-title">Script title
           <input id="script-title" placeholder="Script title (optional)" className="mt-2 w-full rounded-lg border bg-white p-2 font-normal" value={title} disabled={locked} onChange={e => setTitle(e.target.value)} /></label>
           <label className="block text-sm font-medium">Voice preset<select aria-label="Script voice preset" className="mt-2 w-full rounded-lg border bg-white p-2 font-normal" value={voiceID || ''} disabled={locked} onChange={e => setPreset(e.target.value)}>
-            {presets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+            {!presets.some(p => p.id === voiceID) && <option value={voiceID}>{voiceID || 'Choose an enabled preset'}</option>}
+            {presets.map(p => <option key={p.id} value={p.id}>{p.name}{p.id === defaultVoiceID ? ' (default)' : ''}</option>)}</select></label>
           <div className="flex flex-wrap gap-2"><button className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40" disabled={locked || !text.trim() || !voiceID}>{mode === 'edit' ? 'Save changes' : 'Save script and split into sentences'}</button>
             <button type="button" className={button} disabled={locked} onClick={() => setMode(null)}>Cancel</button></div>
         </div>
       </div>
     </form>}
     {script && !mode && <>
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-slate-50 p-4">
-        <div className="min-w-0 flex-1"><h3 className="mb-1 break-words text-lg font-semibold leading-snug text-slate-900">{script.title}</h3>
-          <p className="mb-2 text-sm text-slate-600">{presets.find(p => p.id === script.voiceID)?.name || script.voiceID} · {counts.Approved} of {lines.length} sentences approved · {runtime.toFixed(1)} s with selected takes and pauses</p>
+      <section aria-label="Script overview" className="rounded-xl border border-slate-200 bg-white">
+        <div className="grid items-start gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:p-5">
+        <div className="min-w-0"><h3 className="mb-1 break-words text-xl font-semibold leading-snug text-slate-900">{script.title}</h3>
+          <p className="mb-2 text-sm text-slate-600">{counts.Approved} of {lines.length} sentences approved · {runtime.toFixed(1)} s with selected takes and pauses</p>
           <progress className="block h-1.5 w-full max-w-xs appearance-none overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-emerald-600 [&::-moz-progress-bar]:bg-emerald-600" aria-label="Sentence approvals" value={counts.Approved} max={lines.length || 1} /></div>
-        <button className={button} disabled={locked || !!lineEdit} onClick={() => openEditor(true)}><Pencil className="mr-1 inline" size={14}/>Edit script</button>
-        <button className={button} disabled={locked || !!lineEdit || !missing.length} onClick={() => batch(lines.filter(r => r.state === 'Needs audio'), false)}>Generate missing takes ({missing.length})</button></div>
+        <button className={button + ' justify-self-start'} disabled={locked || !!lineEdit} onClick={() => openEditor(true)}><Pencil className="mr-1 inline" size={14}/>Edit script</button>
+        </div>
+        <div className="grid min-w-0 items-end gap-3 rounded-b-xl border-t border-slate-200 bg-slate-50 p-4 sm:grid-cols-2 sm:px-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+        <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-600">Generation voice
+          <select className="h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-normal text-slate-900" value={script.voiceID} disabled={locked || !!lineEdit || !!queue.keys.length}
+            onChange={e => changeGenerationSettings(e.target.value, script.speed)}>
+            {!presets.some(p => p.id === script.voiceID) && <option value={script.voiceID}>{script.voiceID} (unavailable)</option>}
+            {presets.map(p => <option key={p.id} value={p.id}>{p.name}{p.id === defaultVoiceID ? ' (default)' : ''}</option>)}
+          </select>
+        </label>
+        <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-600">Generation speed
+          <select className="h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-normal text-slate-900" value={script.speed ?? ''} disabled={locked || !!lineEdit || !!queue.keys.length}
+            onChange={e => changeGenerationSettings(script.voiceID, e.target.value ? Number(e.target.value) : undefined)}>
+            <option value="">Preset default · {presets.find(p => p.id === script.voiceID)?.speed ?? 1}×</option>
+            {Array.from({ length: 31 }, (_, i) => (10 + i) / 20).map(speed => <option key={speed} value={speed}>{speed.toFixed(2)}×</option>)}
+          </select>
+        </label>
+        <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-600">Generation steps
+          <select className="h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-normal text-slate-900" value={steps ?? ''} onChange={e => setSteps(e.target.value ? Number(e.target.value) : undefined)}>
+            <option value="">Preset default{presets.find(p => p.id === script.voiceID)?.numStep ? ' · ' + presets.find(p => p.id === script.voiceID)?.numStep : ''}</option>
+            {Array.from({ length: 57 }, (_, i) => i + 8).map(n => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </label>
+        <button className="h-10 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40" disabled={locked || !!lineEdit || !missing.length} onClick={() => batch(lines.filter(r => r.state === 'Needs audio'), false)}>Generate missing takes ({missing.length})</button>
+        </div>
+      </section>
       <div className="flex flex-wrap items-center gap-2">
         <button className={button} disabled={locked || !!lineEdit} onClick={() => setVersionsOpen(!versionsOpen)}>Versions</button>
         <button className={button} disabled={locked || !lines.length} onClick={() => noApproval.length ? setStatus('Approve sentences ' + noApproval.join(', ') + ' before exporting.') : exportWav()}>Export approved WAV</button>
@@ -437,6 +505,8 @@ export default function ScriptReview({ groups, presets, busy, setBusy, onGroup, 
           <button type="button" disabled={!!lineEdit} className="min-w-0 flex-1 text-left" onClick={() => { audio.stop(); setActiveIndex(r.index); }}>
             <span className="text-xs font-semibold text-slate-500">Sentence {r.index + 1} · {r.take ? r.take.duration.toFixed(1) + ' s' : 'No audio'}</span>
             <span className="my-1 block">{r.line}</span><span className={'rounded-full px-2 py-0.5 text-xs ' + statusStyles[r.state]}>{r.state}</span>
+            {r.take && r.group?.voiceID !== script.voiceID &&
+              <span className="mt-1 block text-xs text-slate-600">Recorded with {r.group?.voice}</span>}
           </button></li>)}</ol>
       {focused && sentenceWorkspace(focused)}</div>
       {!lines.length && (lineEdit?.insert ? insertForm() : <button className={button} disabled={locked} onClick={() => setLineEdit({ index: -1, value: '', insert: true })}>Add first sentence</button>)}

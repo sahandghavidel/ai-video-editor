@@ -41,6 +41,7 @@ interface RequestBody {
   sceneId?: unknown;
   videoId?: unknown;
   numStepOverride?: unknown;
+  speedOverride?: unknown;
   referenceAudioFilename?: unknown;
   aggressiveEdgeTrim?: unknown;
   ttsSettings?: {
@@ -1940,6 +1941,14 @@ export async function POST(request: NextRequest) {
       await resolveReferencePresetByAudioName(referenceAudioName);
 
     if (matchedReferencePreset?.provider === 'omnivoice-lora' && matchedReferencePreset.language === 'en') {
+      const steps = body.numStepOverride ?? matchedReferencePreset.numStep;
+      if (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 8 || steps > 64) {
+        return NextResponse.json({ error: 'Generation steps must be a whole number from 8 to 64.' }, { status: 400 });
+      }
+      const speed = body.speedOverride ?? matchedReferencePreset.speed;
+      if (typeof speed !== 'number' || !Number.isFinite(speed) || speed < 0.5 || speed > 2) {
+        return NextResponse.json({ error: 'Generation speed must be between 0.50× and 2.00×.' }, { status: 400 });
+      }
       const originals = await splitEnglishNarration(rawText, matchedReferencePreset);
       const sentences = originals.map((sentence) => prepare(sentence).preparedText).filter(Boolean);
       if (!sentences.length) return NextResponse.json({ error: 'No speakable English narration' }, { status: 400 });
@@ -1947,7 +1956,7 @@ export async function POST(request: NextRequest) {
       console.info(
         `[OmniVoice] outbound_tts_text sceneId=${hasSceneId ? String(body.sceneId) : 'n/a'} videoId=${hasVideoId ? String(body.videoId) : 'n/a'} provider=omnivoice-lora language=en text=${JSON.stringify(text)}`,
       );
-      return await generateOmniVoiceLora({ text, sentences, preset: matchedReferencePreset,
+      return await generateOmniVoiceLora({ text, sentences, preset: { ...matchedReferencePreset, numStep: steps, speed },
         sceneId: body.sceneId, videoId: body.videoId, seed: body.ttsSettings?.seed, seedOverride: body.ttsSettings?.seedOverride });
     }
 

@@ -388,10 +388,31 @@ In **Voice library**, **Preview all unapproved folders** previews whole narratio
 
 ### Sentence workspace, delivery and approved WAV export
 
-Select a sentence in the Script review list to open its workspace. It shows the selected (or playing) take and the current approval separately. **Save & hear** saves edited wording, then plays the existing current approval for that wording and preset or generates a fresh candidate. **Play from here** follows the full script in order, highlighting each sentence and stopping at the first missing recording.
+Select a sentence in the Script review list to open its workspace. It shows the selected (or playing) take and the current approval separately. **Save & hear** saves edited wording, then plays a saved English take with that exact wording, preferring a current approval. It generates a candidate when the library has no matching recording. **Play from here** follows the full script in order, highlighting each sentence and stopping at the first missing recording.
 
 Each occurrence has a delivery note and a pause in seconds. Save them with **Save delivery**. Notes stay in the script metadata and never enter synthesis. Playback and export apply pauses between sentences. The runtime includes the available selected takes and those pauses. The workspace also reports the duration difference between a selected alternate and the current approval.
 
 **Versions** saves named snapshots of the script title, wording, order, preset and delivery settings. Compare a saved version with the current sentence list or restore it. Audio files and approvals continue to live in the shared library. For a take with a matching, fingerprint-verified Narration Pilot transcript, word comparison flags possible omissions and additions. Click a flagged word to audition the surrounding recording.
 
 **Export approved WAV** checks every sentence against its current approval, reports any outstanding sentence numbers, and uses FFmpeg to concatenate the approved takes and pauses into one downloadable 24 kHz mono PCM WAV. Previewing an alternate does not select it for export.
+
+The Script review toolbar saves **Generation voice** and **Generation speed** with the script. Speed can follow the preset or use a value from 0.50× to 2.00× in increments of 0.05×. Single and batch generation use these settings. A saved recording from another English voice remains available for playback, approval and export.
+
+In Script review, **Generation steps** defaults to the voice preset’s decoding count. Choose 8–64 steps to override it for newly requested English LoRA takes, including batches and **Save & hear**. Each queued sentence uses the value selected when queued. Regenerate a sentence to compare a different count with an existing recording. The effective count is recorded in the take’s generation response under `generationParams.numStep`.
+
+Script review displays each take’s recorded decoding steps, seed and duration, including both sides of **Compare takes**. Older takes can show unknown settings. Once a comparison recording starts playing, its **Approve take A** or **Approve take B** button targets that exact recording, including after pause or natural completion. The **A** shortcut uses the same approval target.
+
+### English random preset sentence endings (2026-11-26)
+
+The reported symptom was a final vowel or consonant that feels abbreviated even when the sentence is recognizable. An audit of 397 locally retained WAVs for English — Nice LoRA v1 (random) with recorded speed, seed and step count found that all used speed 1.0. In 127 takes the last 10 ms still exceeded −40 dBFS RMS. In 264 takes the recording had at most 20 ms of quiet at the end. Quiet here means consecutive non-overlapping 10 ms windows at or below −40 dBFS, measured backwards from EOF. This measures the edge of the waveform. It cannot identify a missing phoneme or estimate how many takes sound wrong.
+
+For “Test yourself that it looks good on the desktop.” the original MinIO object, Narration Pilot WAV and local Voice Manager preview response matched byte for byte. Script review advances on the audio element’s ended event. The English worker disables silence removal, fades and padding. The installed model estimates a target number of audio frames from the text and reference, scales that estimate by inverse speed, and generates within that length. Increasing the decoding steps refines those frames. A seed change can alter delivery within the same time budget.
+
+| Take | Seed | Steps | Speed | WAV duration | Final 10 ms RMS | Trailing quiet |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Saved original | 928881723 | 16 | 1.00 | 3.36 s | −22.4 dBFS | 0 ms |
+| Live API regeneration | 928881723 | 32 | 1.00 | 3.36 s | −38.3 dBFS | 0 ms |
+| Live API regeneration | 741598293 | 32 | 1.00 | 3.36 s | −39.0 dBFS | 0 ms |
+| Isolated generation with the same adapter and reference | 928881723 | 32 | 0.95 | 3.56 s | −59.5 dBFS | 30 ms |
+
+For a take whose last syllable sounds rushed, audition a 0.95-speed regeneration with the same seed and step count. The slower sample had a quieter ending and 200 ms more generated audio on this sentence. Whether the articulation sounds better requires a listening judgment. Appending silence after generation cannot restore a shortened speech sound. The four comparison WAVs are under `~/Documents/OmniVoice-LoRA-Test/ending-review-2026-11-26/`. No preset or approval was modified for this investigation.
