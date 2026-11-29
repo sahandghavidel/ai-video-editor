@@ -71,6 +71,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
   const editor = useRef<HTMLTextAreaElement>(null);
   const storageKey = 'voice-manager.script-review.v1';
   const scrollTarget = useRef<number | null>(null);
+  const advanceAfterTrash = useRef<number | null>(null);
   const [working, setWorking] = useState(false);
   const locked = busy || working;
   const voiceID = preset;
@@ -121,7 +122,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
   const lines = (script?.sentences || []).map((line, index) => {
     const best = byText.get(line);
     const selectedGroup = byFolder.get(selection[jobKey(script!.voiceID, line)]);
-    const group = selectedGroup?.narration === line && !selectedGroup.issue ? selectedGroup : best;
+    const group = selectedGroup?.narration === line && selectedGroup.takes.length > 0 && !selectedGroup.issue ? selectedGroup : best;
     const take = reviewTake(group);
     const bestTake = reviewTake(best);
     const state: LineStatus = best?.issue ? 'Needs review' : !bestTake ? 'Needs audio' : bestTake.status === 'Unapproved' ? 'Awaiting approval' : 'Approved';
@@ -209,23 +210,62 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
     }
     return row.take;
   }
+  function startRecording(row: Row, take = row.take) {
+    if (!row.group || !take) return;
+    audio.stop();
+    focusLine(row.index);
+    audio.play('line:' + row.index + ':' + take.id, [{ folder: row.group.folder, take }]);
+  }
+  function adjacentRecording(row: Row, forward: boolean, approvedLine?: string) {
+    const playable = visible.filter(r => r.take && !r.group?.issue &&
+      !(filter === 'Awaiting approval' && r.line === approvedLine));
+    if (!forward) return playable.filter(r => r.index < row.index).at(-1);
+    return playable.find(r => r.index > row.index) ??
+      (approvedLine && filter === 'Awaiting approval' ? playable[0] : undefined);
+  }
   function approve(row: Row, advance: boolean) {
     const take = approvalTarget(row);
-    if (locked || !row.group || row.group.issue || !take || take.status === 'Current approval') return;
+    if (locked || !row.group || row.group.issue || !take) return;
     const { group } = row;
+    const next = advance && adjacentRecording(row, true, row.line);
+    const advancePlayback = () => {
+      if (next) startRecording(next);
+      else { audio.stop(); setStatus('Reached the end of the recordings in this view.'); }
+    };
+    if (take.status === 'Current approval') {
+      if (advance) advancePlayback();
+      return;
+    }
+    if (advance) audio.stop();
     return run(async () => {
       const result = await post({ action: 'approve', folder: group.folder, id: take.id });
       onGroup(result.group);
       setSelection(current => ({ ...current, [group.folder]: take.id }));
       setStatus('Approval saved.');
-      if (advance) {
-        const next = [...visible.filter(r => r.index > row.index), ...visible.filter(r => r.index < row.index)]
-          .find(r => r.group?.folder !== group.folder && r.state === 'Awaiting approval');
-        if (next) audition(next);
-        else { audio.stop(); setStatus('No more sentences awaiting approval in this view.'); }
-      }
+      if (advance) advancePlayback();
     });
   }
+  function trashRecording(row: Row) {
+    const take = approvalTarget(row);
+    if (locked || !row.group || row.group.issue || !take) return;
+    audio.stop();
+    const folder = row.group.folder;
+    return run(async () => {
+      const result = await post({ action: 'trashRecording', folder, id: take.id, expectedStatus: take.status });
+      advanceAfterTrash.current = row.index;
+      onGroup(result.group);
+      setCompareIndex(null);
+      setStatus('Recording moved to Trash.');
+    });
+  }
+  useEffect(() => {
+    const from = advanceAfterTrash.current;
+    if (from === null || locked) return;
+    advanceAfterTrash.current = null;
+    // Re-evaluate after the library update. Repeated lines can lose the same take.
+    const next = visible.find(r => r.index > from && r.take && !r.group?.issue);
+    if (next) startRecording(next);
+  });
   function playFrom(index: number) {
     if (!script) return;
     if (audio.playing === 'script') { audio.stop(); return; }
@@ -281,14 +321,24 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
     }
   }, [busy, selected, shown]);
   useEffect(() => {
-    if (!shown || mode || lineEdit || replaceOpen) return;
+    if (!shown || locked || mode || lineEdit || replaceOpen || versionsOpen) return;
     function keydown(e: KeyboardEvent) {
-      if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey ||
+      if (e.defaultPrevented || e.isComposing || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey ||
           !(e.target instanceof HTMLElement) || e.target.isContentEditable || e.target.closest('input,textarea,select,[role="textbox"]')) return;
       const pos = visible.findIndex(r => r.index === activeIndex);
       const row = visible[pos] || visible[0];
       if (!row) return;
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const next = adjacentRecording(row, e.key === 'ArrowRight');
+        if (next) startRecording(next);
+      } else if (e.key === '1') {
+        e.preventDefault(); startRecording(row, approvalTarget(row) ?? row.take);
+      } else if (e.key === '2') {
+        e.preventDefault(); void approve(row, true);
+      } else if (e.key.toLowerCase() === 'q') {
+        e.preventDefault(); void trashRecording(row);
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         const next = Math.max(0, Math.min(visible.length - 1, pos + (e.key === 'ArrowDown' ? 1 : -1)));
         audio.stop(); focusLine(visible[next].index);
@@ -472,7 +522,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
         <button className={button} disabled={locked || !!lineEdit || !checked.length} onClick={() => {
           batch(lines.filter(r => checked.includes(r.index)), true); setChecked([]);
         }}>Regenerate selected ({checked.length})</button>
-        <span className="ml-auto text-xs text-slate-500">↑ ↓ Navigate · Space Play / pause · A Approve</span>
+        <span className="ml-auto text-xs text-slate-500">← / → Previous / next audio · 1 Replay · 2 Approve and play next · Q Trash and play next · ↑ / ↓ Navigate · Space Play / pause · A Approve</span>
       </div>
       {versionsOpen && <ScriptVersions key={script.id} script={script} busy={locked} save={name => run(async () => {
         updateScript(await post({ action: 'namedVersion', id: script.id, revision: script.revision, name })); setStatus('Version saved.');
@@ -487,10 +537,10 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
       {queue.message && <p role="status" className="text-sm text-slate-600">{queue.keys.length ? queue.keys.length + ' queued · ' : ''}{queue.message}</p>}
       {audio.error && <p role="alert">{audio.error}</p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <input disabled={!!lineEdit} aria-label="Search script sentences" placeholder="Search this script…" className="w-full rounded-lg border px-3 py-2 sm:max-w-xs" value={query} onChange={e => setQuery(e.target.value)} />
+        <input disabled={locked || !!lineEdit} aria-label="Search script sentences" placeholder="Search this script…" className="w-full rounded-lg border px-3 py-2 sm:max-w-xs" value={query} onChange={e => setQuery(e.target.value)} />
         <div aria-label="Sentence status" role="group" className="flex flex-wrap gap-2">
           {(['All', 'Needs audio', 'Awaiting approval', 'Approved', 'Needs review'] as const).map(label =>
-            <button key={label} disabled={!!lineEdit} aria-pressed={filter === label} onClick={() => setFilter(label)}
+            <button key={label} disabled={locked || !!lineEdit} aria-pressed={filter === label} onClick={() => setFilter(label)}
               className={'rounded-full px-3 py-1.5 text-sm font-medium ' + (filter === label ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200')}>
               {label} · {label === 'All' ? lines.length : counts[label]}</button>)}
         </div>

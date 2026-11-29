@@ -5,6 +5,7 @@ export { spokenSentence } from './voice-script-ranges';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { link, mkdir, rm, writeFile, lstat, mkdtemp, readFile, readdir, realpath, rename, rmdir } from 'node:fs/promises';
+import { readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -187,6 +188,52 @@ export async function trashTakes(folder: string, ids: string[]) {
     } finally { await rmdir(stage); }
   }
   return moved;
+}
+
+// A manual review action targets exactly the recording and approval state shown.
+export async function trashRecording(folder: string, id: string, expectedStatus: VoiceTake['status']) {
+  if (!uuid.test(id)) throw Error('Invalid take.');
+  const group = await scan(folder);
+  const take = group?.takes.find(t => t.id === id);
+  if (!group || group.issue || !take || take.status !== expectedStatus) throw Error('Recording changed. Refresh before removing it.');
+  const versions = await versionsPath(folder);
+  const statePath = join(versions, '../group.json');
+  const source = join(versions, id);
+  const stage = await mkdtemp(join(versions, '.trash-'));
+  const claimed = join(stage, id);
+  let original = '', cleared = '';
+  function replaceState(expected: string, value: string) {
+    const tmp = join(stage, 'group.tmp');
+    writeFileSync(tmp, value, { flag: 'wx' });
+    try {
+      if (readFileSync(statePath, 'utf8') !== expected) throw Error('Approval changed during removal.');
+      renameSync(tmp, statePath);
+    } finally { rmSync(tmp, { force: true }); }
+  }
+  try {
+    await rename(source, claimed);
+    try {
+      const marked = (await readdir(claimed)).includes('approved.json');
+      original = await readFile(statePath, 'utf8');
+      const state = JSON.parse(original);
+      const current = state.approvedVersionID?.toLowerCase() === id.toLowerCase();
+      if ((current ? 'Current approval' : marked ? 'Previously approved' : 'Unapproved') !== expectedStatus) {
+        throw Error('Approval changed. Refresh before removing this take.');
+      }
+      if (current) {
+        delete state.approvedVersionID;
+        const updated = JSON.stringify(state);
+        replaceState(original, updated);
+        cleared = updated;
+      }
+      await promisify(execFile)('/usr/bin/trash', [claimed]);
+    } catch (error) {
+      await rename(claimed, source);
+      if (cleared && readFileSync(statePath, 'utf8') === cleared) replaceState(cleared, original);
+      throw error;
+    }
+  } finally { if (!(await readdir(stage)).length) await rmdir(stage); }
+  return scan(folder);
 }
 
 async function publishJson(path: string, value: unknown, createOnly = false) {

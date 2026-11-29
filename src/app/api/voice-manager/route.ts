@@ -5,7 +5,7 @@ import { loadTtsAudioReferencesStore } from '@/lib/ttsAudioReferencesStore';
 import { exportApprovedWav } from '@/lib/voice-script-export';
 import { readRevision, setDirection, namedVersion, undoScript, replaceInScript, changeScriptRow, listVoiceScripts, saveVoiceScript } from '@/lib/voice-scripts';
 import { splitEnglishNarration } from '@/lib/omniVoiceLora';
-import { transcriptFlags, existingSentence, approveVoice, saveVoiceTake, spokenSentence, listVoices, trashUnapprovedFolder, trashTakes, voiceAudio } from '@/lib/voice-manager';
+import { transcriptFlags, existingSentence, approveVoice, saveVoiceTake, spokenSentence, listVoices, trashRecording, trashUnapprovedFolder, trashTakes, voiceAudio } from '@/lib/voice-manager';
 
 import { reviewTake } from '@/lib/voice-sentence-match';
 
@@ -32,7 +32,7 @@ export async function POST(request: Request) {
   if ((origin && new URL(origin).host !== request.headers.get('host')) ||
       !request.headers.get('content-type')?.startsWith('application/json')) return new Response(null, { status: 403 });
   try {
-    const { action, folder, ids, id, text, voiceID, title, revision, operation, index, value, cursor, find, replacement, note, pause, name, restoreID, numStepOverride, speedOverride } = await request.json();
+    const { action, folder, ids, id, expectedStatus, text, voiceID, title, revision, operation, index, value, cursor, find, replacement, note, pause, name, restoreID, numStepOverride, speedOverride } = await request.json();
     if (speedOverride != null && (typeof speedOverride !== 'number' || !Number.isFinite(speedOverride) || speedOverride < 0.5 || speedOverride > 2)) {
       return Response.json({ error: 'Generation speed must be between 0.50× and 2.00×.' }, { status: 400 });
     }
@@ -52,6 +52,7 @@ export async function POST(request: Request) {
     if (action === 'undoScript') return Response.json(await undoScript(id, revision));
     if (action === 'replaceText') return Response.json(await replaceInScript(id, revision, find, replacement));
     if (action === 'changeRow') return Response.json(await changeScriptRow(id, revision, operation, index, value, cursor));
+    if (action === 'trashRecording') return Response.json({ group: await trashRecording(folder, id, expectedStatus) });
     if (action === 'approve') return Response.json({ group: await approveVoice(folder, id) });
     if (action === 'generate' || action === 'prepareSentence' || action === 'hearSentence' || action === 'addScript' || action === 'editScript') {
       if (typeof text !== 'string' || !spokenSentence(text)) return Response.json({ error: 'Enter a spoken sentence.' }, { status: 400 });

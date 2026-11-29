@@ -53,6 +53,7 @@ export function useReviewAudio() {
       return;
     }
     const token = ++version.current;
+    audio.pause();
     current.current = key;
     function failed() {
       if (version.current !== token) return;
