@@ -79,6 +79,11 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
   const editor = useRef<HTMLTextAreaElement>(null);
   const storageKey = 'voice-manager.script-review.v1';
   const scrollTarget = useRef<number | null>(null);
+  const [removed, setRemoved] = useState<{
+    token: string; scriptID: string; index: number; line: string; takeID: string;
+    filter: typeof filter; query: string;
+  } | null>(null);
+  const focusAfterRestore = useRef<number | null>(null);
   const advanceAfterTrash = useRef<number | null>(null);
   const [working, setWorking] = useState(false);
   const locked = busy || working;
@@ -260,7 +265,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
   }
   function trashRecording(row: Row) {
     const take = approvalTarget(row);
-    if (locked || !row.group || row.group.issue || !take) return;
+    if (!script || locked || !row.group || row.group.issue || !take) return;
     audio.stop();
     const folder = row.group.folder;
     return run(async () => {
@@ -268,9 +273,32 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
       advanceAfterTrash.current = row.index;
       onGroup(result.group);
       setCompareIndex(null);
-      setStatus('Recording moved to Trash.');
+      setRemoved({ token: result.token, scriptID: script.id, index: row.index, line: row.line, takeID: take.id, filter, query });
     });
   }
+  function undoLastQ() {
+    if (locked || !removed || removed.scriptID !== script?.id) return;
+    audio.stop();
+    return run(async () => {
+      const { group }: { group: VoiceGroup } = await post({ action: 'undoTrashRecording', token: removed.token });
+      onGroup(group);
+      setSelection(old => ({ ...old, [jobKey(script.voiceID, removed.line)]: group.folder, [group.folder]: removed.takeID }));
+      const index = script.sentences[removed.index] === removed.line ? removed.index : script.sentences.indexOf(removed.line);
+      setRemoved(null);
+      if (index >= 0) {
+        setFilter(removed.filter); setQuery(removed.query);
+        focusAfterRestore.current = index;
+      }
+      setStatus(index >= 0 ? 'Restored the take for sentence ' + (index + 1) + '.' : 'Take restored to the voice library.');
+    });
+  }
+  useEffect(() => {
+    const index = focusAfterRestore.current;
+    if (index === null || locked) return;
+    if (!visible.some(row => row.index === index)) { resetFilters(); return; }
+    focusAfterRestore.current = null;
+    focusLine(index);
+  });
   useEffect(() => {
     const from = advanceAfterTrash.current;
     if (from === null || locked) return;
@@ -557,6 +585,10 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
         updateScript(await post({ action: 'replaceText', id: script.id, revision: script.revision, find, replacement }));
         setReplaceOpen(false); resetFilters(); setStatus('Replacements saved.');
       })}/>}
+      {removed?.scriptID === script.id && <div className="flex items-center gap-3 text-sm">
+        <span role="status">Sentence {removed.index + 1} · Take moved to Trash.</span>
+        <button className={button} disabled={locked || !!lineEdit} aria-label={'Undo removal for sentence ' + (removed.index + 1)} onClick={undoLastQ}>Undo</button>
+      </div>}
       {status && <p role="status" className="text-sm">{status}</p>}
       {queue.message && <p role="status" className="text-sm text-slate-600">{queue.keys.length ? queue.keys.length + ' queued · ' : ''}{queue.message}</p>}
       {audio.error && <p role="alert">{audio.error}</p>}

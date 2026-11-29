@@ -190,6 +190,23 @@ export async function trashTakes(folder: string, ids: string[]) {
   return moved;
 }
 
+type RemovedRecording = {
+  token: string; folder: string; id: string; status: VoiceTake['status'];
+  files: Map<string, Buffer>;
+};
+
+// Keep only the latest take in memory. macOS can deny direct reads from Trash.
+let lastRemoved: RemovedRecording | undefined;
+
+function replaceState(stage: string, statePath: string, expected: string, value: string) {
+  const tmp = join(stage, 'group.tmp');
+  writeFileSync(tmp, value, { flag: 'wx' });
+  try {
+    if (readFileSync(statePath, 'utf8') !== expected) throw Error('Approval changed during removal.');
+    renameSync(tmp, statePath);
+  } finally { rmSync(tmp, { force: true }); }
+}
+
 // A manual review action targets exactly the recording and approval state shown.
 export async function trashRecording(folder: string, id: string, expectedStatus: VoiceTake['status']) {
   if (!uuid.test(id)) throw Error('Invalid take.');
@@ -202,14 +219,7 @@ export async function trashRecording(folder: string, id: string, expectedStatus:
   const stage = await mkdtemp(join(versions, '.trash-'));
   const claimed = join(stage, id);
   let original = '', cleared = '';
-  function replaceState(expected: string, value: string) {
-    const tmp = join(stage, 'group.tmp');
-    writeFileSync(tmp, value, { flag: 'wx' });
-    try {
-      if (readFileSync(statePath, 'utf8') !== expected) throw Error('Approval changed during removal.');
-      renameSync(tmp, statePath);
-    } finally { rmSync(tmp, { force: true }); }
-  }
+  const files = new Map<string, Buffer>();
   try {
     await rename(source, claimed);
     try {
@@ -220,20 +230,57 @@ export async function trashRecording(folder: string, id: string, expectedStatus:
       if ((current ? 'Current approval' : marked ? 'Previously approved' : 'Unapproved') !== expectedStatus) {
         throw Error('Approval changed. Refresh before removing this take.');
       }
+      for (const file of await readdir(claimed)) {
+        const path = join(claimed, file);
+        if (!(await lstat(path)).isFile()) throw Error('Unexpected file in recording.');
+        files.set(file, await readFile(path));
+      }
       if (current) {
         delete state.approvedVersionID;
         const updated = JSON.stringify(state);
-        replaceState(original, updated);
+        replaceState(stage, statePath, original, updated);
         cleared = updated;
       }
       await promisify(execFile)('/usr/bin/trash', [claimed]);
     } catch (error) {
       await rename(claimed, source);
-      if (cleared && readFileSync(statePath, 'utf8') === cleared) replaceState(cleared, original);
+      if (cleared && readFileSync(statePath, 'utf8') === cleared) replaceState(stage, statePath, cleared, original);
       throw error;
     }
   } finally { if (!(await readdir(stage)).length) await rmdir(stage); }
-  return scan(folder);
+  const token = randomUUID();
+  lastRemoved = { token, folder, id, status: take.status, files };
+  return { group: await scan(folder), token };
+}
+
+export async function undoTrashRecording(token: string) {
+  const removed = lastRemoved;
+  if (!removed || removed.token !== token) throw Error('The last Q is no longer available to undo.');
+  const { folder, id, files, status } = removed;
+  const versions = await versionsPath(folder);
+  const stage = await mkdtemp(join(versions, '.restore-'));
+  const stagedTake = join(stage, id);
+  const target = join(versions, id);
+  try {
+    await mkdir(stagedTake);
+    for (const [name, bytes] of files) await writeFile(join(stagedTake, name), bytes);
+    const statePath = join(versions, '../group.json');
+    const original = await readFile(statePath, 'utf8');
+    const state = JSON.parse(original);
+    if (status === 'Current approval' && state.approvedVersionID) {
+      throw Error('Another take has since been approved. Undo would replace that approval.');
+    }
+    if (removed !== lastRemoved) throw Error('A newer Q is available to undo.');
+    // Publish the complete version, then restore the legacy/current approval pointer.
+    renameSync(stagedTake, target);
+    try {
+      if (status === 'Current approval') {
+        replaceState(stage, statePath, original, JSON.stringify({ ...state, approvedVersionID: id.toUpperCase() }));
+      }
+    } catch (error) { renameSync(target, stagedTake); throw error; }
+    lastRemoved = undefined;
+    return await scan(folder);
+  } finally { await rm(stage, { recursive: true, force: true }); }
 }
 
 async function publishJson(path: string, value: unknown, createOnly = false) {
