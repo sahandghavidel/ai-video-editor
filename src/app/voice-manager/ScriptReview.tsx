@@ -1,5 +1,8 @@
 'use client';
 
+import { useGapChecks, gapReason } from './useGapChecks';
+import VoicePresetOptions, { type ReviewPreset } from './VoicePresetOptions';
+
 import { ArrowDown, ArrowUp, Pencil, Plus, FileText, Trash2, Combine, Play, Pause } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { VoiceGroup, VoiceTake } from '@/lib/voice-manager';
@@ -47,7 +50,7 @@ async function post(data: Record<string, unknown>) {
 type Props = {
   groups: VoiceGroup[];
   defaultVoiceID: string;
-  presets: { id: string; name: string; numStep?: number; speed?: number }[];
+  presets: ReviewPreset[];
   busy: boolean;
   shown: boolean;
   setBusy: (busy: boolean) => void;
@@ -64,7 +67,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
   const [steps, setSteps] = useState<number>();
   const [preset, setPreset] = useState('');
   const [status, setStatus] = useState('');
-  const [filter, setFilter] = useState<LineStatus | 'All'>('All');
+  const [filter, setFilter] = useState<LineStatus | 'All' | 'Audio problems'>('All');
   const [query, setQuery] = useState('');
   function resetFilters() { setFilter('All'); setQuery(''); }
   const [selection, setSelection] = useState<Record<string, string>>({});
@@ -106,7 +109,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
           setSelected(restored.id);
           const index = Math.max(0, Math.min(Number(saved.index) || 0, restored.sentences.length - 1));
           setActiveIndex(index); scrollTarget.current = index;
-          if (saved.filter === 'All' || Object.hasOwn(statusStyles, saved.filter)) setFilter(saved.filter);
+          if (saved.filter === 'All' || saved.filter === 'Audio problems' || Object.hasOwn(statusStyles, saved.filter)) setFilter(saved.filter);
           if (typeof saved.query === 'string') setQuery(saved.query);
           if (saved.selection && typeof saved.selection === 'object') setSelection(saved.selection);
         }
@@ -145,15 +148,28 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
     const bestTake = reviewTake(best);
     const state: LineStatus = best?.issue ? 'Needs review' : !bestTake ? 'Needs audio' : bestTake.status === 'Unapproved' ? 'Awaiting approval' : 'Approved';
     const candidate = group?.takes.find(t => t.id === selection[group.folder]) || take;
-    return { line, index, group, best, take: candidate, state };
+    const gapUrl = group && candidate ? api + '?' + new URLSearchParams({
+      gaps: '1', folder: group.folder, take: candidate.id, version: String(candidate.audioModifiedAt ?? candidate.date),
+    }) : '';
+    return { line, index, group, best, take: candidate, state, gapUrl };
   });
-  const counts = { 'Needs audio': 0, 'Awaiting approval': 0, Approved: 0, 'Needs review': 0 };
+  const urls = [...new Set(lines.map(row => row.gapUrl).filter(Boolean))];
+  const { results, retry } = useGapChecks(shown ? urls : []);
+  const pending = urls.filter(url => !results.has(url)).length;
+  const unavailable = urls.filter(url => results.get(url) === null).length;
+  const flagged = lines.filter(row => gapReason(results.get(row.gapUrl)));
+  const flaggedJobs = flagged.filter(row => row.state === 'Awaiting approval' && !row.group?.issue);
+  const flaggedJobCount = new Set(flaggedJobs.map(row => row.line)).size;
+  const counts = { 'Audio problems': flagged.length, 'Needs audio': 0, 'Awaiting approval': 0, Approved: 0, 'Needs review': 0 };
   for (const row of lines) counts[row.state]++;
-  const visible = lines.filter(row => (filter === 'All' || row.state === filter) && row.line.toLowerCase().includes(query.trim().toLowerCase()));
+  const visible = lines.filter(row => (filter === 'All' || row.state === filter || (filter === 'Audio problems' && gapReason(results.get(row.gapUrl)))) && row.line.toLowerCase().includes(query.trim().toLowerCase()));
   const focused = visible.find(r => r.index === activeIndex) || visible[0];
   const noApproval = lines.filter(r => r.best?.issue || !r.best?.takes.some(t => t.status === 'Current approval')).map(r => r.index + 1);
   const runtime = lines.reduce((sum, r) => sum + (r.take?.duration || 0) + (r.index < lines.length - 1 ? script?.directions?.[r.index]?.pause || 0 : 0), 0);
-  const missing = [...new Set(lines.filter(row => row.state === 'Needs audio').map(row => row.line))];
+  const missing = lines.filter(row => row.state === 'Needs audio');
+  const missingCount = new Set(missing.map(row => row.line)).size;
+  const missingOrAwaiting = lines.filter(row => !row.group?.issue && (row.state === 'Needs audio' || row.state === 'Awaiting approval'));
+  const missingOrAwaitingCount = new Set(missingOrAwaiting.map(row => row.line)).size;
 
   async function run(job: () => Promise<void>) {
     setWorking(true); setBusy(true); setStatus('');
@@ -351,9 +367,9 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
       setTimeout(() => URL.revokeObjectURL(url), 60000); setStatus('Approved WAV exported.');
     });
   }
-  function batch(rows: Row[], regenerate: boolean) {
+  function batch(rows: Row[], regenerate: boolean | 'awaiting-only', skipApproved = false) {
     if (!script) return;
-    void queue.enqueue(rows.filter(r => !r.group?.issue).map(r => ({ text: r.line, voiceID: script.voiceID, regenerate, numStepOverride: steps, speedOverride: script.speed })));
+    void queue.enqueue(rows.filter(r => !r.group?.issue).map(r => ({ text: r.line, voiceID: script.voiceID, regenerate: regenerate === 'awaiting-only' ? r.state === 'Awaiting approval' : regenerate, skipApproved, numStepOverride: steps, speedOverride: script.speed })));
   }
   useEffect(() => {
     if (!busy && shown && scrollTarget.current !== null) {
@@ -544,7 +560,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
           <input id="script-title" placeholder="Script title (optional)" className="mt-2 w-full rounded-lg border bg-white p-2 font-normal" value={title} disabled={locked} onChange={e => setTitle(e.target.value)} /></label>
           <label className="block text-sm font-medium">Voice preset<select aria-label="Script voice preset" className="mt-2 w-full rounded-lg border bg-white p-2 font-normal" value={voiceID || ''} disabled={locked} onChange={e => setPreset(e.target.value)}>
             {!presets.some(p => p.id === voiceID) && <option value={voiceID}>{voiceID || 'Choose an enabled preset'}</option>}
-            {presets.map(p => <option key={p.id} value={p.id}>{p.name}{p.id === defaultVoiceID ? ' (default)' : ''}</option>)}</select></label>
+            <VoicePresetOptions presets={presets} defaultVoiceID={defaultVoiceID} /></select></label>
           <div className="flex flex-wrap gap-2"><button className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40" disabled={locked || !text.trim() || !voiceID}>{mode === 'edit' ? 'Save changes' : 'Save script and split into sentences'}</button>
             <button type="button" className={button} disabled={locked} onClick={() => setMode(null)}>Cancel</button></div>
         </div>
@@ -552,12 +568,12 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
     </form>}
     {script && !mode && <>
       <section aria-label="Script overview" className="rounded-xl border border-slate-200 bg-white">
-        <div className="grid min-w-0 items-end gap-2 rounded-xl bg-slate-50 px-3 py-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+        <div className="grid min-w-0 items-end gap-2 rounded-xl bg-slate-50 px-3 py-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto_auto]">
         <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-600">Generation voice
           <select className="h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-normal text-slate-900" value={script.voiceID} disabled={locked || !!lineEdit || !!queue.keys.length}
             onChange={e => changeGenerationSettings(e.target.value, script.speed)}>
             {!presets.some(p => p.id === script.voiceID) && <option value={script.voiceID}>{script.voiceID} (unavailable)</option>}
-            {presets.map(p => <option key={p.id} value={p.id}>{p.name}{p.id === defaultVoiceID ? ' (default)' : ''}</option>)}
+            <VoicePresetOptions presets={presets} defaultVoiceID={defaultVoiceID} />
           </select>
         </label>
         <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-600">Generation speed
@@ -573,7 +589,11 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
             {Array.from({ length: 57 }, (_, i) => i + 8).map(n => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
-        <button className="h-9 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40" disabled={locked || !!lineEdit || !missing.length} onClick={() => batch(lines.filter(r => r.state === 'Needs audio'), false)}>Generate missing takes ({missing.length})</button>
+        <button className="h-9 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40" disabled={locked || !!lineEdit || !missingCount} onClick={() => batch(missing, false)}>Generate missing takes ({missingCount})</button>
+        <button type="button" className="h-9 rounded-lg border border-blue-200 bg-white px-3 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-40"
+          title="Generate missing audio and create a new take for each sentence awaiting approval"
+          disabled={locked || !!lineEdit || !!queue.keys.length || !missingOrAwaitingCount || !presets.some(p => p.id === script.voiceID)}
+          onClick={() => batch(missingOrAwaiting, 'awaiting-only', true)}>Generate missing + awaiting ({missingOrAwaitingCount})</button>
         </div>
       </section>
       {versionsOpen && <ScriptVersions key={script.id} script={script} busy={locked} save={name => run(async () => {
@@ -597,12 +617,22 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
       <div className="flex flex-wrap items-center justify-between gap-3">
         <input disabled={locked || !!lineEdit} aria-label="Search script sentences" placeholder="Search this script…" className="w-full rounded-lg border px-3 py-2 sm:max-w-xs" value={query} onChange={e => setQuery(e.target.value)} />
         <div aria-label="Sentence status" role="group" className="flex flex-wrap gap-2">
-          {(['All', 'Needs audio', 'Awaiting approval', 'Approved', 'Needs review'] as const).map(label =>
+          {(['All', 'Needs audio', 'Awaiting approval', 'Approved', 'Needs review', 'Audio problems'] as const).map(label =>
             <button key={label} disabled={locked || !!lineEdit} aria-pressed={filter === label} onClick={() => setFilter(label)}
               className={'rounded-full px-3 py-1.5 text-sm font-medium ' + (filter === label ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200')}>
-              {label} · {label === 'All' ? lines.length : counts[label]}</button>)}
+              {label} · {label === 'All' ? lines.length : counts[label]}{label === 'Audio problems' && pending > 0 ? '…' : ''}</button>)}
         </div>
       </div>
+      {filter === 'Audio problems' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+        <span>Shows opening silence or an internal pause longer than 0.40 s.
+        {pending > 0 && ` Checking recordings (${urls.length - pending}/${urls.length})…`}
+        {unavailable > 0 && <> {unavailable} could not be checked. <button className="underline" onClick={retry}>Retry</button></>}
+        {' '}Batch regeneration skips approved sentences.</span>
+        <button type="button" className={button}
+          title="Generate a new take for every flagged sentence awaiting approval in this script, including those outside the search."
+          disabled={locked || !!lineEdit || pending > 0 || !!queue.keys.length || !flaggedJobCount || !presets.some(p => p.id === script.voiceID)}
+          onClick={() => batch(flaggedJobs, true, true)}>Regenerate flagged unapproved ({flaggedJobCount})</button>
+      </div>}
       <ol aria-label="Script sentences" className="max-h-[62vh] min-h-0 divide-y overflow-auto lg:max-h-none lg:flex-1 rounded-xl border border-slate-200">{visible.map(r =>
         <li id={'review-line-' + r.index} key={r.index} tabIndex={0} aria-current={focused?.index === r.index ? 'step' : undefined}
           className={'flex items-start gap-3 border-l-2 p-3 ' + (focused?.index === r.index ? 'border-l-blue-600 bg-blue-50' : 'border-l-transparent')}
@@ -614,10 +644,19 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
             <span className="my-1 block">{r.line}</span><span className={'rounded-full px-2 py-0.5 text-xs ' + statusStyles[r.state]}>{r.state}</span>
             {r.take && r.group?.voiceID !== script.voiceID &&
               <span className="mt-1 block text-xs text-slate-600">Recorded with {r.group?.voice}</span>}
-          </button></li>)}</ol></div>
+            {filter === 'Audio problems' && <span className="mt-1 block text-xs text-rose-800">
+              {gapReason(results.get(r.gapUrl))} · Trailing silence {results.get(r.gapUrl)?.trailing.toFixed(2)} s
+            </span>}
+          </button>
+          {filter === 'Audio problems' && (results.get(r.gapUrl)?.middle ?? 0) > 0.4 &&
+            <button className={button} disabled={locked || !!lineEdit} onClick={() => {
+              audio.stop(); focusLine(r.index);
+              audio.play('gap:' + r.index, track(r), false, Math.max(0, results.get(r.gapUrl)!.offset - 0.35));
+            }}>Hear gap</button>}
+          </li>)}</ol></div>
       {focused && sentenceWorkspace(focused)}</div>
       {!lines.length && (lineEdit?.insert ? insertForm() : <button className={button} disabled={locked} onClick={() => setLineEdit({ index: -1, value: '', insert: true })}>Add first sentence</button>)}
-      {!!lines.length && !visible.length && <div className="text-sm text-slate-600">No sentences match these filters. <button className={button} onClick={resetFilters}>Clear filters</button></div>}
+      {!!lines.length && !visible.length && !(filter === 'Audio problems' && pending) && <div className="text-sm text-slate-600">No sentences match these filters. <button className={button} onClick={resetFilters}>Clear filters</button></div>}
     </>}
     {(!script || mode) && status && <p role="status" className="text-sm">{status}</p>}
   </section>;

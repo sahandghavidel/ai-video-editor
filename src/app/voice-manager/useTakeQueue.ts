@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { VoiceGroup } from '@/lib/voice-manager';
 
-type Job = { voiceID: string; text: string; regenerate: boolean; numStepOverride?: number; speedOverride?: number };
+type Job = { voiceID: string; text: string; regenerate: boolean; skipApproved?: boolean; numStepOverride?: number; speedOverride?: number };
 export const jobKey = (voiceID: string, text: string) => JSON.stringify([voiceID, text]);
 
 export function useTakeQueue(onGroup: (group: VoiceGroup) => void) {
@@ -36,7 +36,7 @@ export function useTakeQueue(onGroup: (group: VoiceGroup) => void) {
       setMessage('Generating · ' + job.text);
       try {
         const res = await fetch('/api/voice-manager', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: job.regenerate ? 'generate' : 'prepareSentence', voiceID: job.voiceID, text: job.text, numStepOverride: job.numStepOverride, speedOverride: job.speedOverride }) });
+          body: JSON.stringify({ action: job.regenerate ? 'generate' : 'prepareSentence', voiceID: job.voiceID, text: job.text, skipApproved: job.skipApproved, numStepOverride: job.numStepOverride, speedOverride: job.speedOverride }) });
         const result = await res.json();
         if (!res.ok || !result.group) throw Error(result.error || 'Generation failed');
         if (mounted.current) {

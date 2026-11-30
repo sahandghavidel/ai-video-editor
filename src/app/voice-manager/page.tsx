@@ -1,5 +1,8 @@
 'use client';
 
+import VoicePresetOptions, { type ReviewPreset } from './VoicePresetOptions';
+
+import { isEnglishVoicePreset } from '@/lib/english-voice-preset';
 import Link from 'next/link';
 import TakePreview, { pauseTakePreview } from './TakePreview';
 import ScriptReview from './ScriptReview';
@@ -12,14 +15,14 @@ const button = 'rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm fon
 const pageSize = 25;
 const defaultPresetID = 'audio-ref-copy-245b6233-51fe-4765-98e9-0706d03fa311';
 function candidates(group: VoiceGroup) {
-  return group.issue || !group.takes.some(t => t.status === 'Current approval') ? [] : group.takes.filter(t => t.status === 'Unapproved');
+  return group.reviewOnly || group.issue || !group.takes.some(t => t.status === 'Current approval') ? [] : group.takes.filter(t => t.status === 'Unapproved');
 }
 function neverApproved(group: VoiceGroup) {
-  return !group.issue && group.takes.length > 0 && group.takes.every(t => t.status === 'Unapproved');
+  return !group.reviewOnly && !group.issue && group.takes.length > 0 && group.takes.every(t => t.status === 'Unapproved');
 }
 function bytes(takes: VoiceTake[]) { return takes.reduce((n, t) => n + t.size, 0); }
 export default function VoiceManager() {
-  const [reviewGroups, setGroups] = useState<VoiceGroup[]>([]);
+  const [groups, setGroups] = useState<VoiceGroup[]>([]);
   const [view, setView] = useState<'scripts' | 'library'>('scripts');
   const [sort, setSort] = useState('Cleanup size');
   const [voiceFilter, setVoiceFilter] = useState('');
@@ -34,7 +37,7 @@ export default function VoiceManager() {
   }
   const [busy, setBusy] = useState(true);
   const [draft, setDraft] = useState('');
-  const [presets, setPresets] = useState<{ id: string; name: string }[]>([]);
+  const [presets, setPresets] = useState<ReviewPreset[]>([]);
   const [voiceID, setVoiceID] = useState('');
   const [editing, setEditing] = useState(false);
   const [focused, setFocused] = useState('');
@@ -45,8 +48,7 @@ export default function VoiceManager() {
     setGroups(await res.json());
     const response = await fetch('/api/tts-audio-references', { cache: 'no-store' });
     if (!response.ok) throw Error('Could not load voice presets.');
-    const available = (await response.json()).entries.filter((v: { enabled: boolean; language: string; provider: string }) =>
-      v.enabled && v.language === 'en' && v.provider === 'omnivoice-lora');
+    const available = (await response.json()).entries.filter(isEnglishVoicePreset);
     setPresets(available);
   }, []);
   const refresh = useCallback(async () => {
@@ -55,7 +57,6 @@ export default function VoiceManager() {
   }, [load]);
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { if (preview.length) document.getElementById('cleanup-preview')?.scrollIntoView({ block: 'nearest' }); }, [preview]);
-  const groups = reviewGroups.filter(group => !group.reviewOnly);
   const libraryRows = groups.map(g => ({ g, eligible: candidates(g) }));
   const unapprovedFolders = groups.filter(neverApproved);
   const eligibleFolders = libraryRows.filter(row => row.eligible.length > 0);
@@ -139,22 +140,22 @@ export default function VoiceManager() {
       <Link href="/" className="ml-auto text-sm text-blue-700">← Back to editor</Link>
       </header>
       {view === 'scripts' && message && <p role="status" className="text-sm">{message}</p>}
-      <div hidden={view !== 'scripts'} className="min-h-0 flex-1"><ScriptReview shown={view === 'scripts'} groups={reviewGroups} presets={presets} defaultVoiceID={defaultVoiceID} busy={busy} setBusy={setBusy}
+      <div hidden={view !== 'scripts'} className="min-h-0 flex-1"><ScriptReview shown={view === 'scripts'} groups={groups} presets={presets} defaultVoiceID={defaultVoiceID} busy={busy} setBusy={setBusy}
         onGroup={group => { setPreview([]); setGroups(all => [group, ...all.filter(g => g.folder !== group.folder)]); }} /></div>
       <div hidden={view !== 'library'} className="space-y-4">
-      <p className="text-sm text-gray-600">{groups.length} narration folders · English LoRA</p>
+      <p className="text-sm text-gray-600">{groups.length} narration folders · English voices</p>
       {editing && <form className="space-y-3 rounded-xl border bg-white p-4" onSubmit={e => { e.preventDefault(); void changeTake('generate'); }}>
         <label className="block font-semibold" htmlFor="voice-draft">Sentence to record</label>
         <textarea id="voice-draft" className="w-full rounded-lg border p-3" rows={3} value={draft} disabled={busy} onChange={e => setDraft(e.target.value)} />
         <div className="flex flex-wrap items-center gap-2"><select aria-label="Voice preset" className="rounded-lg border p-2" value={voiceID} disabled={busy} onChange={e => setVoiceID(e.target.value)}>
           {!presets.some(p => p.id === voiceID) && <option value={voiceID}>Choose an enabled preset</option>}
-          {presets.map(p => <option key={p.id} value={p.id}>{p.name}{p.id === defaultVoiceID ? ' (default)' : ''}</option>)}
+          <VoicePresetOptions presets={presets} defaultVoiceID={defaultVoiceID} />
         </select><button className={button} disabled={busy || !draft.trim() || !presets.some(p => p.id === voiceID)}>Generate take</button>
         <button type="button" className={button} disabled={busy} onClick={() => setEditing(false)}>Cancel</button></div>
       </form>}
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-blue-200 bg-blue-50 p-4">
         <div><h2 className="font-semibold">Library-wide cleanup</h2>
-          <p className="text-sm text-gray-700">Keep every current and previous approval. Move the remaining takes to Trash only in folders with a current approval.</p>
+          <p className="text-sm text-gray-700">Clean up English LoRA folders. Keep every current and previous approval. Move the remaining takes to Trash only in folders with a current approval.</p>
           {!busy && <p className="mt-1 text-sm font-medium">{eligibleCount} eligible takes across {eligibleFolders.length} folders</p>}
         </div>
         <button className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-40"

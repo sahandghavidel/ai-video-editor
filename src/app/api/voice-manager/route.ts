@@ -1,6 +1,8 @@
+import { checkVoiceGaps } from '@/lib/voice-gap-check';
+import { isEnglishVoicePreset } from '@/lib/english-voice-preset';
 import { NextRequest } from 'next/server';
 import { randomUUID } from 'node:crypto';
-import { POST as synthesize } from '../generate-tts-omnivoice-lora/route';
+import { POST as synthesize } from '../generate-tts-omnivoice/route';
 import { loadTtsAudioReferencesStore } from '@/lib/ttsAudioReferencesStore';
 import { exportApprovedWav } from '@/lib/voice-script-export';
 import { readRevision, setDirection, namedVersion, undoScript, replaceInScript, changeScriptRow, listVoiceScripts, saveVoiceScript } from '@/lib/voice-scripts';
@@ -19,6 +21,9 @@ export async function GET(request: Request) {
     if (params.has('transcript')) return Response.json(await transcriptFlags(params.get('folder') || '', params.get('transcript') || ''));
     if (params.has('take')) {
       const audio = await voiceAudio(params.get('folder') || '', params.get('take') || '');
+      if (params.has('gaps')) {
+        return Response.json(await checkVoiceGaps(audio), { headers: { 'Cache-Control': 'no-store' } });
+      }
       return new Response(new Uint8Array(audio), { headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'private, no-store' } });
     }
     return Response.json(await listVoices());
@@ -32,15 +37,15 @@ export async function POST(request: Request) {
   if ((origin && new URL(origin).host !== request.headers.get('host')) ||
       !request.headers.get('content-type')?.startsWith('application/json')) return new Response(null, { status: 403 });
   try {
-    const { action, token, folder, ids, id, expectedStatus, text, voiceID, title, revision, operation, index, value, cursor, find, replacement, note, pause, name, restoreID, numStepOverride, speedOverride } = await request.json();
+    const { action, skipApproved, token, folder, ids, id, expectedStatus, text, voiceID, title, revision, operation, index, value, cursor, find, replacement, note, pause, name, restoreID, numStepOverride, speedOverride } = await request.json();
     if (speedOverride != null && (typeof speedOverride !== 'number' || !Number.isFinite(speedOverride) || speedOverride < 0.5 || speedOverride > 2)) {
       return Response.json({ error: 'Generation speed must be between 0.50× and 2.00×.' }, { status: 400 });
     }
     if (action === 'generationSettings') {
       const script = await readRevision(id, revision);
       const { entries } = await loadTtsAudioReferencesStore();
-      if (!entries.some(v => v.id === voiceID && v.enabled && v.provider === 'omnivoice-lora' && v.language === 'en')) {
-        return Response.json({ error: 'Choose an enabled English LoRA voice.' }, { status: 400 });
+      if (!entries.some(v => v.id === voiceID && isEnglishVoicePreset(v))) {
+        return Response.json({ error: 'Choose an enabled English voice.' }, { status: 400 });
       }
       return Response.json(await saveVoiceScript(script.title, script.text, voiceID, script.sentences, {
         id, revision, directions: script.directions, speed: speedOverride ?? null,
@@ -57,13 +62,13 @@ export async function POST(request: Request) {
     if (action === 'approve') return Response.json({ group: await approveVoice(folder, id) });
     if (action === 'generate' || action === 'prepareSentence' || action === 'hearSentence' || action === 'addScript' || action === 'editScript') {
       if (typeof text !== 'string' || !spokenSentence(text)) return Response.json({ error: 'Enter a spoken sentence.' }, { status: 400 });
-      if (action === 'prepareSentence' || action === 'hearSentence') {
+      if (action === 'prepareSentence' || action === 'hearSentence' || (action === 'generate' && skipApproved === true)) {
         const group = await existingSentence(text, voiceID);
-        if (group) return Response.json({ group, id: action === 'hearSentence' ? reviewTake(group)?.id : undefined, reused: true });
+        if (group && (action !== 'generate' || group.takes.some(take => take.status !== 'Unapproved'))) return Response.json({ group, id: action === 'hearSentence' ? reviewTake(group)?.id : undefined, reused: true });
       }
       const { entries } = await loadTtsAudioReferencesStore();
-      const preset = entries.find(v => v.id === voiceID && v.enabled && v.provider === 'omnivoice-lora' && v.language === 'en');
-      if (!preset) return Response.json({ error: 'Choose an enabled English LoRA voice.' }, { status: 400 });
+      const preset = entries.find(v => v.id === voiceID && isEnglishVoicePreset(v));
+      if (!preset) return Response.json({ error: 'Choose an enabled English voice.' }, { status: 400 });
       if (action === 'addScript' || action === 'editScript') {
         const current = action === 'editScript' ? await readRevision(id, revision) : undefined;
         const sentences = current && current.text === text ? current.sentences : await splitEnglishNarration(spokenSentence(text), preset);
@@ -74,7 +79,7 @@ export async function POST(request: Request) {
       const takeID = randomUUID().toUpperCase();
       const result = await synthesize(new NextRequest(request.url, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: spokenSentence(text), sceneId: 'clipboard-' + takeID, referenceAudioFilename: voiceID, numStepOverride, speedOverride }),
+        body: JSON.stringify({ text: spokenSentence(text), sceneId: 'clipboard-' + takeID, referenceAudioFilename: voiceID, ttsSettings: { provider: preset.provider }, numStepOverride, speedOverride }),
       }));
       const generation = await result.json();
       if (!result.ok) return Response.json({ error: generation.error || 'Generation failed.' }, { status: result.status });

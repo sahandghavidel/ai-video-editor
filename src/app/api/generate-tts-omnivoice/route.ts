@@ -234,7 +234,7 @@ async function resolveReferencePresetByAudioName(
       (entry) => entry.enabled && (entry.provider === 'omnivoice' || entry.provider === 'omnivoice-lora') && entry.filename.trim().length > 0,
     );
 
-    const matchedEntry = enabledEntries.find((entry) =>
+    const matchedEntry = enabledEntries.find(entry => entry.id === referenceAudioName) ?? enabledEntries.find((entry) =>
       entryMatchesReferenceSelector(entry, referenceAudioName),
     );
 
@@ -2042,7 +2042,7 @@ export async function POST(request: NextRequest) {
           )
         : configuredNumStep;
 
-    const speed = usePresetSpeed
+    const presetOrConfiguredSpeed = usePresetSpeed
       ? Math.max(
           0.5,
           Math.min(
@@ -2051,6 +2051,11 @@ export async function POST(request: NextRequest) {
           ),
         )
       : configuredSpeed;
+
+    const speed = body.speedOverride ?? presetOrConfiguredSpeed;
+    if (typeof speed !== 'number' || !Number.isFinite(speed) || speed < 0.5 || speed > 2) {
+      return NextResponse.json({ error: 'Generation speed must be between 0.50× and 2.00×.' }, { status: 400 });
+    }
 
     const referenceText = usePresetReferenceText
       ? (matchedReferencePreset?.referenceText || '').trim()
@@ -2061,7 +2066,7 @@ export async function POST(request: NextRequest) {
       : configuredLanguage;
 
     const referenceAudioResolution = resolveReferenceAudioPath({
-      filenameOrPath: referenceAudioName,
+      filenameOrPath: matchedReferencePreset?.id === referenceAudioName ? matchedReferencePreset.filename : referenceAudioName,
       configuredDir: omniVoice.referenceAudioDir,
     });
 
@@ -2301,7 +2306,7 @@ export async function POST(request: NextRequest) {
         referencePresetAppliedDeviceMap: usePresetDeviceMap,
         referencePresetAppliedDType: usePresetDType,
         referencePresetAppliedNumStep: usePresetNumStep,
-        referencePresetAppliedSpeed: usePresetSpeed,
+        referencePresetAppliedSpeed: body.speedOverride == null && usePresetSpeed,
         pythonSource,
         chunkSentenceCounts: runResult.chunkSentenceCounts,
         sampleRate: runResult.sampleRate,

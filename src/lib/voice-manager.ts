@@ -1,3 +1,4 @@
+import { isEnglishVoicePreset } from './english-voice-preset';
 import { sentenceMatches } from './voice-sentence-match';
 import { compareWords, type TimedWord } from './voice-transcript';
 import { spokenSentence } from './voice-script-ranges';
@@ -14,7 +15,7 @@ const library = join(homedir(), 'Library/Application Support/local.clipboardread
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const folderName = /^[\p{L}\p{N}\p{M}-]+--[a-f0-9]{64}$/u;
 const sha = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
-export type VoiceTake = { steps?: number; seed?: number; hasTranscript?: boolean; id: string; status: 'Current approval' | 'Previously approved' | 'Unapproved'; duration: number; date: number; size: number };
+export type VoiceTake = { audioModifiedAt?: number; steps?: number; seed?: number; hasTranscript?: boolean; id: string; status: 'Current approval' | 'Previously approved' | 'Unapproved'; duration: number; date: number; size: number };
 export type VoiceGroup = { reviewOnly?: boolean; folder: string; narration: string; voice: string; voiceID: string; takes: VoiceTake[]; issue: boolean };
 
 async function directory(path: string) {
@@ -78,10 +79,12 @@ async function scan(folder: string, root = library): Promise<VoiceGroup | null> 
         group.voice = meta.voice.name;
         const files = await readdir(dir);
         let size = 0;
+        let audioModifiedAt: number | undefined;
         for (const name of files) {
           const stat = await lstat(join(dir, name));
           if (!stat.isFile() || !['metadata.json', 'audio.wav', 'transcription.json', 'approved.json'].includes(name)) throw Error();
           size += stat.size;
+          if (name === 'audio.wav') audioModifiedAt = stat.mtimeMs;
         }
         if (!files.includes('audio.wav')) throw Error();
         const marked = files.includes('approved.json');
@@ -95,7 +98,7 @@ async function scan(folder: string, root = library): Promise<VoiceGroup | null> 
             if (marker.takeID.toLowerCase() !== id.toLowerCase() || marker.audioSHA256 !== sha(audio)) throw Error();
           }
         }
-        group.takes.push({ id, ...recordedSettings(meta.generationResponse), hasTranscript: files.includes('transcription.json'), status: active ? 'Current approval' : marked ? 'Previously approved' : 'Unapproved',
+        group.takes.push({ id, audioModifiedAt, ...recordedSettings(meta.generationResponse), hasTranscript: files.includes('transcription.json'), status: active ? 'Current approval' : marked ? 'Previously approved' : 'Unapproved',
           duration: meta.duration, date: (meta.createdAt + 978307200) * 1000, size });
       } catch { group.issue = true; }
     }
@@ -345,7 +348,7 @@ export async function existingSentence(text: string, voiceID: string) {
 
 export async function saveVoiceTake(input: string, voice: VoicePreset, id: string, audio: Buffer, response: unknown) {
   const narration = spokenSentence(input);
-  if (!narration || !uuid.test(id) || !voice.enabled || voice.language !== 'en' || voice.provider !== 'omnivoice-lora') throw Error('Invalid take or voice preset.');
+  if (!narration || !uuid.test(id) || !isEnglishVoicePreset(voice)) throw Error('Invalid take or voice preset.');
   const folder = sentenceFolder(narration, voice.id);
   await mkdir(library, { recursive: true });
   const root = await directory(library);
