@@ -166,6 +166,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
   const focused = visible.find(r => r.index === activeIndex) || visible[0];
   const noApproval = lines.filter(r => r.best?.issue || !r.best?.takes.some(t => t.status === 'Current approval')).map(r => r.index + 1);
   const runtime = lines.reduce((sum, r) => sum + (r.take?.duration || 0) + (r.index < lines.length - 1 ? script?.directions?.[r.index]?.pause || 0 : 0), 0);
+  const runtimeTenths = Math.round(runtime * 10);
   const missing = lines.filter(row => row.state === 'Needs audio');
   const missingCount = new Set(missing.map(row => row.line)).size;
   const missingOrAwaiting = lines.filter(row => !row.group?.issue && (row.state === 'Needs audio' || row.state === 'Awaiting approval'));
@@ -521,7 +522,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
         onChange={e => { switchScript(e.target.value); }}>
         {scripts.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}</select>}
       {script && !mode && <>
-        <span className="text-xs text-slate-600">{counts.Approved}/{lines.length} approved · {runtime.toFixed(1)} s</span>
+        <span className="text-xs text-slate-600">{counts.Approved}/{lines.length} approved · {Math.floor(runtimeTenths / 600)} min {(runtimeTenths % 600 / 10).toFixed(1)} s</span>
         <progress className="h-1.5 w-16 accent-emerald-600" aria-label="Sentence approvals" value={counts.Approved} max={lines.length || 1} />
         <button className={button} disabled={locked || !!lineEdit} onClick={() => openEditor(true)}>Edit script</button>
       </>}
