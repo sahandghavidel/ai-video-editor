@@ -40,6 +40,11 @@ function takeSettings(take: VoiceTake) {
     take.seed === undefined ? 'Seed unknown' : 'Seed ' + take.seed, take.duration.toFixed(1) + ' s'].join(' · ');
 }
 
+function formatRuntime(seconds: number) {
+  const tenths = Math.round(seconds * 10);
+  return `${Math.floor(tenths / 600)} min ${((tenths % 600) / 10).toFixed(1)} s`;
+}
+
 async function post(data: Record<string, unknown>) {
   const res = await fetch(api, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
   const result = await res.json();
@@ -151,7 +156,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
     const gapUrl = group && candidate ? api + '?' + new URLSearchParams({
       gaps: '1', folder: group.folder, take: candidate.id, version: String(candidate.audioModifiedAt ?? candidate.date),
     }) : '';
-    return { line, index, group, best, take: candidate, state, gapUrl };
+    return { line, index, group, best, bestTake, take: candidate, state, gapUrl };
   });
   const urls = [...new Set(lines.map(row => row.gapUrl).filter(Boolean))];
   const { results, retry } = useGapChecks(shown ? urls : []);
@@ -165,8 +170,13 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
   const visible = lines.filter(row => (filter === 'All' || row.state === filter || (filter === 'Audio problems' && gapReason(results.get(row.gapUrl)))) && row.line.toLowerCase().includes(query.trim().toLowerCase()));
   const focused = visible.find(r => r.index === activeIndex) || visible[0];
   const noApproval = lines.filter(r => r.best?.issue || !r.best?.takes.some(t => t.status === 'Current approval')).map(r => r.index + 1);
-  const runtime = lines.reduce((sum, r) => sum + (r.take?.duration || 0) + (r.index < lines.length - 1 ? script?.directions?.[r.index]?.pause || 0 : 0), 0);
-  const runtimeTenths = Math.round(runtime * 10);
+  let runtime = 0;
+  let approvedRuntime = 0;
+  for (const row of lines) {
+    const pause = row.index < lines.length - 1 ? script?.directions?.[row.index]?.pause ?? 0 : 0;
+    runtime += (row.take?.duration ?? 0) + pause;
+    if (row.state === 'Approved') approvedRuntime += (row.bestTake?.duration ?? 0) + pause;
+  }
   const missing = lines.filter(row => row.state === 'Needs audio');
   const missingCount = new Set(missing.map(row => row.line)).size;
   const missingOrAwaiting = lines.filter(row => !row.group?.issue && (row.state === 'Needs audio' || row.state === 'Awaiting approval'));
@@ -522,7 +532,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
         onChange={e => { switchScript(e.target.value); }}>
         {scripts.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}</select>}
       {script && !mode && <>
-        <span className="text-xs text-slate-600">{counts.Approved}/{lines.length} approved · {Math.floor(runtimeTenths / 600)} min {(runtimeTenths % 600 / 10).toFixed(1)} s</span>
+        <span className="text-xs text-slate-600">{counts.Approved}/{lines.length} approved · {formatRuntime(approvedRuntime)} approved · {formatRuntime(runtime)} total</span>
         <progress className="h-1.5 w-16 accent-emerald-600" aria-label="Sentence approvals" value={counts.Approved} max={lines.length || 1} />
         <button className={button} disabled={locked || !!lineEdit} onClick={() => openEditor(true)}>Edit script</button>
       </>}
