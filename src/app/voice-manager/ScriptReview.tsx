@@ -368,9 +368,9 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
       setTimeout(() => URL.revokeObjectURL(url), 60000); setStatus('Approved WAV exported.');
     });
   }
-  function batch(rows: Row[], regenerate: boolean | 'awaiting-only', skipApproved = false) {
+  function batch(rows: Row[], regenerate: boolean | 'awaiting-only', skipApproved = false, notification?: string) {
     if (!script) return;
-    void queue.enqueue(rows.filter(r => !r.group?.issue).map(r => ({ text: r.line, voiceID: script.voiceID, regenerate: regenerate === 'awaiting-only' ? r.state === 'Awaiting approval' : regenerate, skipApproved, numStepOverride: steps, speedOverride: script.speed })));
+    void queue.enqueue(rows.filter(r => !r.group?.issue).map(r => ({ text: r.line, voiceID: script.voiceID, regenerate: regenerate === 'awaiting-only' ? r.state === 'Awaiting approval' : regenerate, skipApproved, numStepOverride: steps, speedOverride: script.speed })), notification && `${notification} · ${script.title}`);
   }
   useEffect(() => {
     if (!busy && shown && scrollTarget.current !== null) {
@@ -544,7 +544,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
           updateScript(await post({ action: 'undoScript', id: script.id, revision: script.revision })); setReplaceOpen(false); setStatus('Last script change undone.');
         })}>Undo last change</button>}
         <button className={button} disabled={locked || !!lineEdit || !checked.length} onClick={() => {
-          batch(lines.filter(r => checked.includes(r.index)), true); setChecked([]);
+          batch(lines.filter(r => checked.includes(r.index)), true, false, 'Regenerate selected takes'); setChecked([]);
         }}>Regenerate selected ({checked.length})</button>
           </div>
         </details>
@@ -590,11 +590,11 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
             {Array.from({ length: 57 }, (_, i) => i + 8).map(n => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
-        <button className="h-9 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40" disabled={locked || !!lineEdit || !missingCount} onClick={() => batch(missing, false)}>Generate missing takes ({missingCount})</button>
+        <button className="h-9 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-40" disabled={locked || !!lineEdit || !missingCount} onClick={() => batch(missing, false, false, 'Generate missing takes')}>Generate missing takes ({missingCount})</button>
         <button type="button" className="h-9 rounded-lg border border-blue-200 bg-white px-3 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-40"
           title="Generate missing audio and create a new take for each sentence awaiting approval"
           disabled={locked || !!lineEdit || !!queue.keys.length || !missingOrAwaitingCount || !presets.some(p => p.id === script.voiceID)}
-          onClick={() => batch(missingOrAwaiting, 'awaiting-only', true)}>Generate missing + awaiting ({missingOrAwaitingCount})</button>
+          onClick={() => batch(missingOrAwaiting, 'awaiting-only', true, 'Generate missing + awaiting')}>Generate missing + awaiting ({missingOrAwaitingCount})</button>
         </div>
       </section>
       {versionsOpen && <ScriptVersions key={script.id} script={script} busy={locked} save={name => run(async () => {
@@ -612,6 +612,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
       </div>}
       {status && <p role="status" className="text-sm">{status}</p>}
       {queue.message && <p role="status" className="text-sm text-slate-600">{queue.keys.length ? queue.keys.length + ' queued · ' : ''}{queue.message}</p>}
+      {queue.notificationError && <p role="status" className="text-sm text-amber-800">{queue.notificationError}</p>}
       {audio.error && <p role="alert">{audio.error}</p>}
       <div className="grid min-h-0 gap-3 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
       <div className="flex min-h-0 min-w-0 flex-col gap-2">
@@ -632,7 +633,7 @@ export default function ScriptReview({ groups, presets, defaultVoiceID, busy, se
         <button type="button" className={button}
           title="Generate a new take for every flagged sentence awaiting approval in this script, including those outside the search."
           disabled={locked || !!lineEdit || pending > 0 || !!queue.keys.length || !flaggedJobCount || !presets.some(p => p.id === script.voiceID)}
-          onClick={() => batch(flaggedJobs, true, true)}>Regenerate flagged unapproved ({flaggedJobCount})</button>
+          onClick={() => batch(flaggedJobs, true, true, 'Regenerate flagged unapproved')}>Regenerate flagged unapproved ({flaggedJobCount})</button>
       </div>}
       <ol aria-label="Script sentences" className="max-h-[62vh] min-h-0 divide-y overflow-auto lg:max-h-none lg:flex-1 rounded-xl border border-slate-200">{visible.map(r =>
         <li id={'review-line-' + r.index} key={r.index} tabIndex={0} aria-current={focused?.index === r.index ? 'step' : undefined}

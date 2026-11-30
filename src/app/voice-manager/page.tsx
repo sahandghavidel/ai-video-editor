@@ -8,6 +8,7 @@ import TakePreview, { pauseTakePreview } from './TakePreview';
 import ScriptReview from './ScriptReview';
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import type { VoiceGroup, VoiceTake } from '@/lib/voice-manager';
+import { sendTelegramNotification } from '@/utils/notifications/telegram';
 import { formatStorageSize } from '@/lib/storage-manager';
 
 const api = '/api/voice-manager';
@@ -107,24 +108,36 @@ export default function VoiceManager() {
     } catch (e) { setMessage(String(e)); }
     finally { setBusy(false); }
   }
+  const [notificationError, setNotificationError] = useState('');
   async function clean() {
     setBusy(true);
+    setNotificationError('');
+    const unit = wholeFolders ? 'folders' : 'takes';
+    const total = wholeFolders ? preview.length : planned.length;
     let moved = 0;
+    let completed = false;
     try {
       for (const [index, group] of preview.entries()) {
-        setMessage(`Cleaning folder ${index + 1} of ${preview.length} · ${moved} takes moved to Trash`);
+        setMessage(`Cleaning folder ${index + 1} of ${preview.length} · ${moved} ${unit} moved to Trash`);
         const res = await fetch(api, { method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: wholeFolders ? 'trashUnapprovedFolder' : undefined, folder: group.folder, ids: (wholeFolders ? group.takes : candidates(group)).map(t => t.id) }) });
         const result = await res.json();
         if (!res.ok) throw Error(result.error || 'Cleanup stopped. Check the refreshed folders.');
         moved += result.moved;
       }
-      setMessage(`Moved ${moved} ${wholeFolders ? 'folders' : 'takes'} to Trash. Skipped ${(wholeFolders ? preview.length : planned.length) - moved}.`);
+      completed = true;
+      setMessage(`Moved ${moved} ${unit} to Trash. Skipped ${total - moved}.`);
     } catch (e) { setMessage(String(e)); }
     finally {
       setPreview([]);
       try { await load(); } catch { setMessage('Refresh to see the latest library state.'); }
       setBusy(false);
+      const summary = completed
+        ? `Moved ${moved} of ${total} ${unit} to Trash · Skipped ${total - moved}`
+        : `Cleanup stopped early · Confirmed ${moved} of ${total} ${unit} moved to Trash`;
+      void sendTelegramNotification(`Voice Manager — Library cleanup\n${summary}`).then(result => {
+        if (!result.success) setNotificationError('The cleanup notification could not be sent to Telegram.');
+      });
     }
   }
   return <main className="min-h-screen bg-gray-50 px-3 py-2 text-gray-900 lg:px-4">
@@ -182,6 +195,7 @@ export default function VoiceManager() {
         {filtered && <button className={button} disabled={busy || !rows.some(r => r.eligible.length)} onClick={() => showPreview(rows.filter(r => r.eligible.length).map(r => r.g))}>Preview cleanup of matching folders</button>}
       </div>
       {message && <p role="status" className="rounded-lg border bg-white p-3">{message}</p>}
+      {notificationError && <p role="status" className="text-sm text-amber-800">{notificationError}</p>}
       {preview.length > 0 && <section id="cleanup-preview" className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4">
         <h2 className="font-semibold">{wholeFolders ? 'Move whole folders to Trash' : 'Cleanup preview'} · {preview.length} folders · {planned.length} unapproved takes · {formatStorageSize(bytes(planned))}</h2>
         <div className="max-h-52 overflow-auto">{preview.map(g => <details key={g.folder}><summary className="cursor-pointer">{g.narration} · {wholeFolders ? `move folder and all ${g.takes.length} takes` : `move ${candidates(g).length}, keep ${g.takes.length - candidates(g).length}`}</summary>
